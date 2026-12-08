@@ -51,14 +51,10 @@ type ReserveResult = { reservationId: string; expiresAt: string; amount: number;
 /** Etap V: kto zakłada rezerwację. Brak = klient w naszym sklepie. */
 export type ReservationOwner = { partnerId: string; channel: "api" | "mcp" };
 
-function replayOf(doc: ReservationDoc, input: ReservationInput, owner?: ReservationOwner): ReserveResult {
+function replayOf(doc: ReservationDoc, input: ReservationInput): ReserveResult {
   // Ten sam klucz, inna treść: to nie jest ponowienie, tylko błąd klienta.
   if (doc.eventId !== input.eventId || doc.seatId !== input.seatId) {
     throw new AppError(422, "IDEMPOTENCY_MISMATCH", "Ten klucz idempotencji użyto już dla innego fotela.");
-  }
-  // Partnerzy (jak w API Stripe'a): klucz wiąże całą treść żądania, nie tylko fotel.
-  if (owner && (doc.customerName !== input.customerName || doc.email !== input.email)) {
-    throw new AppError(422, "IDEMPOTENCY_MISMATCH", "Ten klucz idempotencji użyto już z inną treścią żądania.");
   }
   return { reservationId: doc._id, expiresAt: doc.expiresAt.toISOString(), amount: doc.amount, replayed: true };
 }
@@ -69,21 +65,19 @@ function replayOf(doc: ReservationDoc, input: ReservationInput, owner?: Reservat
 //   Gdy ktoś go trzyma, upsert próbuje wstawić duplikat _id i baza odrzuca drugi zapis.
 // - Idempotencja (E02): klient wysyła Idempotency-Key; ponowienie zwraca tę samą rezerwację.
 // - Transakcja: blokada fotela i rekord rezerwacji powstają razem albo wcale.
+// Etap V: `owner` to partner, który zakłada rezerwację (API albo MCP). Idempotency-Key partnerów
+// obsługuje osobna warstwa (src/server/partner/idempotency.ts), więc tu przychodzi tylko klucz sklepu.
 export async function reserve(
   input: ReservationInput,
-  rawIdempotencyKey?: string,
+  idempotencyKey?: string,
   owner?: ReservationOwner,
 ): Promise<ReserveResult> {
   const { client } = await getDb();
   const { reservations, seats } = await collections();
-  // Etap V: klucze idempotencji partnerów mają własną przestrzeń nazw, więc klucz partnera A
-  // nigdy nie odda rezerwacji partnera B ani klienta sklepu.
-  const idempotencyKey =
-    rawIdempotencyKey && owner ? `partner:${owner.partnerId}:${rawIdempotencyKey}` : rawIdempotencyKey;
 
   if (idempotencyKey) {
     const existing = await reservations.findOne({ idempotencyKey }, { maxTimeMS: config.dbOpTimeoutMs });
-    if (existing) return replayOf(existing, input, owner);
+    if (existing) return replayOf(existing, input);
   }
 
   const event = await getEventDoc(input.eventId);
@@ -149,7 +143,7 @@ export async function reserve(
     // Równoległe ponowienie z tym samym kluczem mogło wygrać wyścig: oddajemy jego wynik.
     if (idempotencyKey) {
       const existing = await reservations.findOne({ idempotencyKey });
-      if (existing) return replayOf(existing, input, owner);
+      if (existing) return replayOf(existing, input);
     }
     const field = duplicateKeyField(err);
     if (field === "_id" || field === undefined) {

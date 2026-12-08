@@ -110,3 +110,20 @@ export function partnerRoute<C>(opts: { pool: "read" | "write" }, handler: Partn
     }
   };
 }
+
+const ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+type Method = (typeof ALL_METHODS)[number];
+
+/**
+ * Metody, których endpoint partnera nie obsługuje: 405 w konwencji `{ error: { code, message } }`
+ * z nagłówkiem Allow (zamiast pustej odpowiedzi Next.js). Użycie:
+ * `export const { GET, PUT, PATCH, DELETE } = partnerMethodNotAllowed("POST");`
+ */
+export function partnerMethodNotAllowed(...allowed: Method[]): Record<Method, (req: Request) => Promise<Response>> {
+  const handler = async () =>
+    partnerErrorResponse(
+      new AppError(405, "METHOD_NOT_ALLOWED", `Ten endpoint obsługuje tylko: ${allowed.join(", ")}.`),
+      { Allow: allowed.join(", ") },
+    );
+  return Object.fromEntries(ALL_METHODS.map((m) => [m, handler])) as unknown as Record<Method, (req: Request) => Promise<Response>>;
+}

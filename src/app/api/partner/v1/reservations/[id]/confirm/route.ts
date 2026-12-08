@@ -1,4 +1,4 @@
-import { json, partnerRoute } from "@/server/http";
+import { json, partnerRoute, partnerMethodNotAllowed } from "@/server/http";
 import { confirmPartnerSale } from "@/server/partner/reservations";
 import { kickWorker } from "@/server/worker";
 
@@ -13,3 +13,5 @@ export const POST = partnerRoute<Ctx>({ pool: "write" }, async (_req, { params }
   if (!replayed) kickWorker(); // zdarzenie ticket.purchased wychodzi zaraz po odpowiedzi
   return json({ code }, { headers: replayed ? { "Idempotent-Replayed": "true" } : {} });
 });
+
+export const { GET, PUT, PATCH, DELETE } = partnerMethodNotAllowed("POST");

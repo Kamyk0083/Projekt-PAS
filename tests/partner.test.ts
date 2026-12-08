@@ -200,6 +200,7 @@ beforeEach(async () => {
     c.partnerEvents.deleteMany({}),
     c.partnerRate.deleteMany({}),
     c.waitlist.deleteMany({}),
+    c.partnerIdempotency.deleteMany({}),
   ]);
 });
 
@@ -246,7 +247,7 @@ describe("A. API dla partnerów", () => {
     expect(taken.json.error.code).toBe("SEAT_TAKEN");
   });
 
-  it("Idempotency-Key jak w Stripe: ta sama odpowiedź, inna treść 422, klucze partnerów się nie mieszają", async () => {
+  it("Idempotency-Key jak w Stripe: ta sama odpowiedź, inne parametry 400, klucze partnerów się nie mieszają", async () => {
     const key = { "idempotency-key": "order-2026-0001" };
     const first = await reserveAs(KEY_A, "D4", key);
     const again = await reserveAs(KEY_A, "D4", key);
@@ -254,15 +255,77 @@ describe("A. API dla partnerów", () => {
     expect(again.status).toBe(201);
     expect(again.headers.get("idempotent-replayed")).toBe("true");
     expect(again.json).toEqual(first.json);
+    const { reservations } = await collections();
+    expect(await reservations.countDocuments({ seatId: "D4" })).toBe(1);
 
     const other = await reserveAs(KEY_A, "D4", key, { ...person, email: "ktos@example.pl" });
-    expect(other.status).toBe(422);
-    expect(other.json.error.code).toBe("IDEMPOTENCY_MISMATCH");
+    expect(other.status).toBe(400);
+    expect(other.json).toEqual({ error: { code: "IDEMPOTENCY_MISMATCH", message: expect.any(String) } });
 
-    // Ten sam klucz u partnera B to zupełnie inne żądanie (i fotel D4 jest już zajęty).
+    // Ten sam klucz u partnera B to zupełnie inne żądanie.
     const b = await reserveAs(KEY_B, "D5", key);
     expect(b.status).toBe(201);
     expect(b.json.reservationId).not.toBe(first.json.reservationId);
+
+    // Klucz w dowolnym formacie Stripe'a (1–255 znaków), np. krótki albo UUID.
+    expect((await reserveAs(KEY_A, "D6", { "idempotency-key": "x1" })).status).toBe(201);
+    expect((await reserveAs(KEY_A, "D7", { "idempotency-key": crypto.randomUUID() })).status).toBe(201);
+    expect((await reserveAs(KEY_A, "D8", { "idempotency-key": "a".repeat(256) })).status).toBe(400);
+  });
+
+  it("Idempotency-Key: zapisana odmowa wraca przy ponowieniu, niepoprawne dane nie zużywają klucza", async () => {
+    const holder = await reserveAs(KEY_B, "C5");
+    const key = { "idempotency-key": "order-taken-seat" };
+    const refused = await reserveAs(KEY_A, "C5", key);
+    expect(refused.status).toBe(409);
+    expect(refused.json.error.code).toBe("SEAT_TAKEN");
+
+    // Fotel się zwolnił, ale jak w Stripe ten sam klucz oddaje zapisany wynik pierwszego żądania.
+    await expireReservation(holder.json.reservationId);
+    const replayed = await reserveAs(KEY_A, "C5", key);
+    expect(replayed.status).toBe(409);
+    expect(replayed.headers.get("idempotent-replayed")).toBe("true");
+    expect(replayed.json).toEqual(refused.json);
+    // Nowy klucz to nowe żądanie.
+    expect((await reserveAs(KEY_A, "C5", { "idempotency-key": "order-taken-seat-2" })).status).toBe(201);
+
+    // Błąd walidacji (400 przed wykonaniem) nie zapisuje wyniku: poprawione żądanie z tym kluczem przechodzi.
+    const bad = await reserveAs(KEY_A, "C6", { "idempotency-key": "order-fix-me" }, { ...person, email: "zly" });
+    expect(bad.status).toBe(400);
+    expect((await reserveAs(KEY_A, "C6", { "idempotency-key": "order-fix-me" })).status).toBe(201);
+  });
+
+  it("Idempotency-Key: równoległe żądania z tym samym kluczem dają jedną rezerwację", async () => {
+    const key = { "idempotency-key": "order-parallel-1" };
+    const results = await Promise.all(Array.from({ length: 6 }, () => reserveAs(KEY_A, "B7", key)));
+    const ok = results.filter((r) => r.status === 201);
+    expect(ok.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(ok.map((r) => r.json.reservationId)).size).toBe(1);
+    for (const r of results.filter((r) => r.status !== 201)) {
+      expect(r.status).toBe(409);
+      expect(r.json.error.code).toBe("IDEMPOTENCY_IN_PROGRESS");
+    }
+    const { reservations } = await collections();
+    expect(await reservations.countDocuments({ seatId: "B7" })).toBe(1);
+    // Po zakończeniu pierwszego żądania ponowienie dostaje jego wynik.
+    expect((await reserveAs(KEY_A, "B7", key)).json.reservationId).toBe(ok[0].json.reservationId);
+  });
+
+  it("nieznany adres i zła metoda: 404 i 405 w postaci { error: { code, message } }", async () => {
+    const { GET: unknownRoute } = await import("@/app/api/partner/v1/[...path]/route");
+    const { GET: wrongMethod } = await import("@/app/api/partner/v1/reservations/route");
+    const missing = await body(
+      await unknownRoute(new Request("http://test/api/partner/v1/nie-ma", { headers: auth(KEY_A) }), undefined as never),
+    );
+    expect(missing.status).toBe(404);
+    expect(missing.json).toEqual({ error: { code: "NOT_FOUND", message: expect.any(String) } });
+    const noKey = await unknownRoute(new Request("http://test/api/partner/v1/nie-ma"), undefined as never);
+    expect(noKey.status).toBe(401);
+
+    const method = await body(await wrongMethod(new Request("http://test/api/partner/v1/reservations")));
+    expect(method.status).toBe(405);
+    expect(method.headers.get("allow")).toBe("POST");
+    expect(method.json).toEqual({ error: { code: "METHOD_NOT_ALLOWED", message: expect.any(String) } });
   });
 
   it("partner widzi tylko swoje rezerwacje: cudza to 404 przy GET i confirm", async () => {

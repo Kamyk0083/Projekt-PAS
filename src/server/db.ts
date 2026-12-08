@@ -251,6 +251,20 @@ export type PartnerRateDoc = {
   expireAt: Date;
 };
 
+// Idempotency-Key partnera (jak w API Stripe'a): zapisany wynik pierwszego żądania z danym kluczem.
+export type PartnerIdempotencyDoc = {
+  _id: string; // `${partnerId}:${klucz}`
+  partnerId: string;
+  endpoint: string;
+  requestHash: string; // skrót parametrów: ten sam klucz z innymi parametrami to błąd
+  state: "in_progress" | "done";
+  lockedUntil: Date; // żądanie w toku; po tym czasie (awaria w połowie) klucz można przejąć
+  status?: number;
+  body?: unknown;
+  createdAt: Date;
+  expireAt: Date; // jak u Stripe'a: klucz żyje co najmniej 24 godziny
+};
+
 export type Collections = {
   events: Collection<EventDoc>;
   seats: Collection<SeatDoc>;
@@ -268,6 +282,7 @@ export type Collections = {
   partnerWebhooks: Collection<PartnerWebhookDoc>;
   partnerEvents: Collection<PartnerEventDoc>;
   partnerRate: Collection<PartnerRateDoc>;
+  partnerIdempotency: Collection<PartnerIdempotencyDoc>;
 };
 
 type DbState = { client: MongoClient; db: Db; cols: Collections; memory: boolean };
@@ -322,6 +337,7 @@ async function init(): Promise<DbState> {
     partnerWebhooks: db.collection<PartnerWebhookDoc>("partnerWebhooks"),
     partnerEvents: db.collection<PartnerEventDoc>("partnerEvents"),
     partnerRate: db.collection<PartnerRateDoc>("partnerRate"),
+    partnerIdempotency: db.collection<PartnerIdempotencyDoc>("partnerIdempotency"),
   };
   await ensureIndexes(cols);
   await seedEvents(cols.events);
@@ -368,6 +384,7 @@ async function ensureIndexes(cols: Collections) {
     cols.partnerEvents.createIndex({ reservationId: 1, type: 1 }, { unique: true }),
     cols.partnerEvents.createIndex({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }),
     cols.partnerRate.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
+    cols.partnerIdempotency.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
   ]);
 }
 

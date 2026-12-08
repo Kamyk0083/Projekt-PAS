@@ -1,4 +1,4 @@
-import { json, partnerRoute } from "@/server/http";
+import { json, partnerRoute, partnerMethodNotAllowed } from "@/server/http";
 import { eventDetails } from "@/server/events";
 import { advanceWaitlist, logAdvanceError } from "@/server/waitlist";
 import { kickWorker } from "@/server/worker";
@@ -14,3 +14,5 @@ export const GET = partnerRoute<Ctx>({ pool: "read" }, async (_req, { params }) 
   kickWorker(advanced?.offered ? 0 : 15_000);
   return json(await eventDetails(id));
 });
+
+export const { POST, PUT, PATCH, DELETE } = partnerMethodNotAllowed("GET");

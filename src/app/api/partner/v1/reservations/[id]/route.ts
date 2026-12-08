@@ -1,4 +1,4 @@
-import { json, partnerRoute } from "@/server/http";
+import { json, partnerRoute, partnerMethodNotAllowed } from "@/server/http";
 import { partnerReservationView } from "@/server/partner/reservations";
 import { kickWorker } from "@/server/worker";
 
@@ -13,3 +13,5 @@ export const GET = partnerRoute<Ctx>({ pool: "read" }, async (_req, { params }, 
   kickWorker(10_000);
   return json(view);
 });
+
+export const { POST, PUT, PATCH, DELETE } = partnerMethodNotAllowed("GET");

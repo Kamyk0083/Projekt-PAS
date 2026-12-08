@@ -123,18 +123,20 @@ export default async function DocsPage() {
             <tbody>
               {[
                 ["400", "VALIDATION", "niepoprawne dane (pole, format, JSON)"],
+                ["400", "IDEMPOTENCY_MISMATCH", "ten sam Idempotency-Key z innymi parametrami"],
                 ["401", "UNAUTHORIZED", "brak klucza albo zły klucz"],
-                ["404", "NOT_FOUND", "brak seansu, rezerwacji albo webhooka (także cudzego)"],
+                ["404", "NOT_FOUND", "brak seansu, rezerwacji, webhooka (także cudzego) albo endpointu"],
+                ["405", "METHOD_NOT_ALLOWED", "metoda, której endpoint nie obsługuje (nagłówek Allow)"],
                 ["409", "SEAT_TAKEN", "fotel ma już ktoś inny"],
                 ["409", "EVENT_STARTED", "seans już się zaczął"],
                 ["409", "ALREADY_PAID", "confirm rezerwacji, za którą klient zapłacił sam"],
                 ["409", "WEBHOOK_LIMIT", "więcej niż 5 aktywnych adresów zdarzeń"],
+                ["409", "IDEMPOTENCY_IN_PROGRESS", "żądanie z tym Idempotency-Key jeszcze trwa (Retry-After)"],
                 ["410", "RESERVATION_EXPIRED", "rezerwacja wygasła, fotel wrócił do puli"],
-                ["422", "IDEMPOTENCY_MISMATCH", "ten sam Idempotency-Key z inną treścią żądania"],
                 ["429", "RATE_LIMITED", "limit 60 żądań na minutę (Retry-After)"],
                 ["503", "OVERLOADED / DEPENDENCY_UNAVAILABLE", "chwilowe przeciążenie albo awaria (Retry-After)"],
               ].map(([status, code, when]) => (
-                <tr key={code}>
+                <tr key={`${status}-${code}`}>
                   <td>{status}</td>
                   <td>
                     <code>{code}</code>
@@ -178,11 +180,25 @@ export default async function DocsPage() {
         />
         <h3>Idempotency-Key</h3>
         <p>
-          Działa jak w API Stripe&apos;a. Wyślij unikalny klucz (8–200 znaków: litery, cyfry, <code>_ . : -</code>), np.
-          numer zamówienia. Ponowienie z tym samym kluczem i tą samą treścią zwraca tę samą rezerwację i ten sam status{" "}
-          <code>201</code>, z nagłówkiem <code>Idempotent-Replayed: true</code>, zamiast zakładać drugą. Ten sam klucz z
-          inną treścią to <code>422 IDEMPOTENCY_MISMATCH</code>. Klucze są osobne dla każdego partnera.
+          Działa jak w API Stripe&apos;a. Wyślij w nagłówku unikalny klucz (1–255 znaków ASCII, np. UUID albo numer
+          zamówienia). Zapisujemy wynik pierwszego żądania z tym kluczem, a każde ponowienie dostaje dokładnie ten sam
+          status i to samo ciało z nagłówkiem <code>Idempotent-Replayed: true</code>, zamiast zakładać drugą rezerwację.
         </p>
+        <ul>
+          <li>
+            Zapisujemy także odmowy 4xx: jeśli pierwsze żądanie dostało <code>409 SEAT_TAKEN</code>, ponowienie z tym
+            kluczem też je dostanie. Żeby spróbować jeszcze raz, użyj nowego klucza.
+          </li>
+          <li>
+            Niepoprawne dane (<code>400 VALIDATION</code>), <code>429</code> i błędy 5xx nie zużywają klucza: po poprawce
+            albo po awarii ponowienie z tym samym kluczem zostanie wykonane.
+          </li>
+          <li>
+            Ten sam klucz z innymi parametrami to <code>400 IDEMPOTENCY_MISMATCH</code>. Ponowienie w trakcie trwania
+            pierwszego żądania to <code>409 IDEMPOTENCY_IN_PROGRESS</code>: ponów po chwili.
+          </li>
+          <li>Klucz żyje co najmniej 24 godziny. Klucze są osobne dla każdego partnera.</li>
+        </ul>
         <p>
           <code>confirm</code> jest idempotentny z natury: ponowienie zwraca ten sam <code>code</code>. Bezpiecznie
           ponawiaj go po timeoucie.
@@ -349,6 +365,35 @@ npx @modelcontextprotocol/inspector
 # Transport: Streamable HTTP
 # URL: ${base}/api/mcp
 # Authentication > Header: Authorization = Bearer <klucz>
+`}</Code>
+        <h3>Podłączenie w Claude</h3>
+        <ul>
+          <li>
+            <strong>Claude.ai (Team, Enterprise):</strong> Ustawienia → Connectors → Add custom connector, adres{" "}
+            <code>{`${base}/api/mcp`}</code>, uwierzytelnianie kluczem API wysyłanym jako{" "}
+            <code>Authorization: Bearer</code> (prefiks Bearer dokleja Claude), wartość: sam klucz.
+          </li>
+          <li>
+            <strong>Claude Code:</strong>
+          </li>
+        </ul>
+        <Code>{`claude mcp add --transport http kino-pasaz ${base}/api/mcp --header "Authorization: Bearer <klucz>"`}</Code>
+        <ul>
+          <li>
+            <strong>Claude Desktop</strong> (plik <code>claude_desktop_config.json</code>), przez most{" "}
+            <code>mcp-remote</code>, który przekazuje nagłówek:
+          </li>
+        </ul>
+        <Code>{`
+{
+  "mcpServers": {
+    "kino-pasaz": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "${base}/api/mcp", "--header", "Authorization:\${KINO_AUTH}"],
+      "env": { "KINO_AUTH": "Bearer <klucz>" }
+    }
+  }
+}
 `}</Code>
         <p>
           Przykładowa rozmowa: „Znajdź mi wolne miejsce na piątek wieczorem na Orbitę”. Asystent woła{" "}

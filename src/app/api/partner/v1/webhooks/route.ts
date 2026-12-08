@@ -1,4 +1,4 @@
-import { json, partnerRoute, readJson } from "@/server/http";
+import { json, partnerRoute, readJson, partnerMethodNotAllowed } from "@/server/http";
 import { badRequest } from "@/server/errors";
 import { registerWebhook } from "@/server/partner/webhooks";
 
@@ -10,3 +10,5 @@ export const POST = partnerRoute({ pool: "write" }, async (req, _ctx, partner) =
   const { webhookId, secret, url, created } = await registerWebhook(partner.id, (body as { url?: unknown }).url);
   return json({ webhookId, secret, url }, { status: created ? 201 : 200 });
 });
+
+export const { GET, PUT, PATCH, DELETE } = partnerMethodNotAllowed("POST");

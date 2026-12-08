@@ -1,4 +1,4 @@
-import { json, partnerRoute } from "@/server/http";
+import { json, partnerRoute, partnerMethodNotAllowed } from "@/server/http";
 import { disableWebhook } from "@/server/partner/webhooks";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -9,3 +9,5 @@ export const DELETE = partnerRoute<Ctx>({ pool: "write" }, async (_req, { params
   const { id } = await params;
   return json(await disableWebhook(partner.id, id));
 });
+
+export const { GET, POST, PUT, PATCH } = partnerMethodNotAllowed("DELETE");
