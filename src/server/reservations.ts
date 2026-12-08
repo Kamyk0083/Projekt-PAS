@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ClientSession } from "mongodb";
 import { z } from "zod";
-import { collections, duplicateKeyField, getDb, isDuplicateKey, type ReservationDoc } from "./db";
+import { collections, duplicateKeyField, getDb, isDuplicateKey, type PartnerChannel, type ReservationDoc } from "./db";
 import { config } from "./config";
 import { AppError, badRequest, notFound } from "./errors";
 import { getEventDoc, toEvent } from "./events";
@@ -55,13 +55,26 @@ function replayOf(doc: ReservationDoc, input: ReservationInput): ReserveResult {
   return { reservationId: doc._id, expiresAt: doc.expiresAt.toISOString(), amount: doc.amount, replayed: true };
 }
 
+/**
+ * Etap V: rezerwację z kanału "api" sprzedaje partner (confirm, bez Stripe'a). Publiczne API
+ * (stan, płatność, zakup, punkty) jej nie zna: zwraca 404, więc tego samego biletu nie da się
+ * sprzedać drugi raz przez Stripe ani podejrzeć cudzego klienta po ID.
+ */
+export const soldByPartner = (doc: Pick<ReservationDoc, "partner">) => doc.partner?.channel === "api";
+
+export type ReserveOwner = { partnerId: string; channel: PartnerChannel };
+
 // Rezerwacja fotela (karta B).
 // - Atomowość (E01/E02): fotel to dokument o _id `${eventId}|${seatId}`. Zajęcie go to
 //   warunkowy upsert: przejdzie tylko, gdy fotela nie ma albo jego blokada wygasła.
 //   Gdy ktoś go trzyma, upsert próbuje wstawić duplikat _id i baza odrzuca drugi zapis.
 // - Idempotencja (E02): klient wysyła Idempotency-Key; ponowienie zwraca tę samą rezerwację.
 // - Transakcja: blokada fotela i rekord rezerwacji powstają razem albo wcale.
-export async function reserve(input: ReservationInput, idempotencyKey?: string): Promise<ReserveResult> {
+export async function reserve(
+  input: ReservationInput,
+  idempotencyKey?: string,
+  owner?: ReserveOwner,
+): Promise<ReserveResult> {
   const { client } = await getDb();
   const { reservations, seats } = await collections();
 
@@ -123,6 +136,7 @@ export async function reserve(input: ReservationInput, idempotencyKey?: string):
           createdAt: now,
           checkouts: [],
           ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(owner ? { partner: { id: owner.partnerId, channel: owner.channel } } : {}),
         },
         { session },
       );
@@ -145,6 +159,11 @@ export async function reserve(input: ReservationInput, idempotencyKey?: string):
         customerName: input.customerName,
         status: "held",
         expiresAt: { $gt: new Date() },
+        // Etap V: ten sam właściciel. Inaczej partner B (albo klient z ulicy) podając te same
+        // dane dostałby ID rezerwacji partnera A.
+        ...(owner
+          ? { "partner.id": owner.partnerId, "partner.channel": owner.channel }
+          : { partner: { $exists: false } }),
       });
       if (same) {
         return { reservationId: same._id, expiresAt: same.expiresAt.toISOString(), amount: same.amount, replayed: true };
@@ -206,7 +225,7 @@ export async function purchase(rawId: string): Promise<{ code: string; replayed:
   if (!config.legacyPurchase) {
     const { reservations } = await collections();
     const doc = await reservations.findOne({ _id: reservationId }, { maxTimeMS: config.dbOpTimeoutMs });
-    if (!doc) throw notFound("rezerwacja");
+    if (!doc || soldByPartner(doc)) throw notFound("rezerwacja");
     if (isPaid(doc) && doc.code) return { code: doc.code, replayed: true };
     if (doc.status === "expired" || doc.expiresAt <= new Date()) {
       throw new AppError(410, "RESERVATION_EXPIRED", "Rezerwacja wygasła, fotel wrócił do puli.");
@@ -230,14 +249,14 @@ async function legacyPurchase(reservationId: string): Promise<{ code: string; re
     let result: { code: string; replayed: boolean } | undefined;
     await session.withTransaction(async () => {
       const updated = await reservations.findOneAndUpdate(
-        { _id: reservationId, status: "held", expiresAt: { $gt: now } },
+        { _id: reservationId, status: "held", expiresAt: { $gt: now }, "partner.channel": { $ne: "api" } },
         { $set: { status: "paid", purchasedAt: now, code } },
         { returnDocument: "after", session },
       );
 
       if (!updated) {
         const existing = await reservations.findOne({ _id: reservationId }, { session });
-        if (!existing) throw notFound("rezerwacja");
+        if (!existing || soldByPartner(existing)) throw notFound("rezerwacja");
         if (isPaid(existing) && existing.code) {
           result = { code: existing.code, replayed: true };
           return;
@@ -276,7 +295,7 @@ export async function getReservation(rawId: string): Promise<ReservationView> {
   const reservationId = parseReservationId(rawId);
   const { reservations, jobs, mails } = await collections();
   const doc = await reservations.findOne({ _id: reservationId }, { maxTimeMS: config.dbOpTimeoutMs });
-  if (!doc) throw notFound("rezerwacja");
+  if (!doc || soldByPartner(doc)) throw notFound("rezerwacja");
 
   const now = new Date();
   const event = await getEventDoc(doc.eventId);

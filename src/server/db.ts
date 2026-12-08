@@ -72,6 +72,44 @@ export type ReservationDoc = {
   refund?: { sessionId: string; paymentIntentId: string; status: "pending" | "succeeded"; refundId?: string };
   // Etap IV: rezerwacja założona dla osoby z listy oczekujących (oferta miejsca).
   waitlistId?: string;
+  // Etap V: rezerwacja założona kluczem partnera. Kanał decyduje o sprzedaży:
+  // "api" sprzedaje partner (confirm, bez Stripe'a), "mcp" opłaca klient linkiem do płatności.
+  partner?: { id: string; channel: PartnerChannel };
+  // Znaczniki „zdarzenie dla partnera już powstało” (karta B, syncPartnerEvents).
+  partnerNotified?: { purchased?: Date; expired?: Date };
+};
+
+export type PartnerChannel = "api" | "mcp";
+export type PartnerEventType = "ticket.purchased" | "reservation.expired";
+
+// Etap V: Idempotency-Key partnera w stylu Stripe'a. _id = `${partnerId}/${klucz}`.
+export type PartnerIdempotencyDoc = {
+  _id: string;
+  requestHash: string;
+  state: "running" | "done";
+  lockedUntil: Date;
+  response?: { status: number; body: unknown };
+  createdAt: Date; // TTL 24 h
+};
+
+// Adres partnera na zdarzenia. Sekretu nie trzymamy: wyliczamy go z ID i sekretu serwera.
+export type PartnerWebhookDoc = {
+  _id: string; // wh_...
+  partnerId: string;
+  url: string;
+  active: boolean;
+  createdAt: Date;
+  disabledAt?: Date;
+};
+
+// Zdarzenie dla partnera, jedno na (rezerwacja, typ). Wysyłki to zadania w `jobs`.
+export type PartnerEventDoc = {
+  _id: string; // evt_...
+  partnerId: string;
+  type: PartnerEventType;
+  reservationId: string;
+  createdAt: Date;
+  data: Record<string, unknown>;
 };
 
 // Wpis na liście oczekujących (etap IV). Kolejność wyznacza `seq` (licznik na seans), a nie
@@ -154,12 +192,21 @@ export type StripeEventDoc = {
 // loyalty-earn: naliczenie punktów za zakup; loyalty-release: zwrot punktów, za które
 // nie doszło do zapłaty (kompensacja). Oba dotykają Voucherify, więc idą przez kolejkę.
 // waitlist-offer (etap IV): mail do osoby z listy, która dostała miejsce (karta B -> karta C).
-export type JobTopic = "ticket-email" | "loyalty-earn" | "loyalty-release" | "waitlist-offer";
+// partner-webhook (etap V): wysyłka jednego zdarzenia na jeden adres partnera.
+export type JobTopic = "ticket-email" | "loyalty-earn" | "loyalty-release" | "waitlist-offer" | "partner-webhook";
 
 export type JobDoc = {
   _id: string;
   topic: JobTopic;
-  payload: { reservationId: string; email?: string; points?: number; attempt?: number; waitlistId?: string };
+  payload: {
+    reservationId: string;
+    email?: string;
+    points?: number;
+    attempt?: number;
+    waitlistId?: string;
+    partnerEventId?: string;
+    webhookId?: string;
+  };
   status: "pending" | "processing" | "done" | "dead";
   deliveryCount: number;
   visibleAt: Date;
@@ -196,6 +243,8 @@ export type RateBucketDoc = {
   tokens: number;
   updatedAt: Date;
   expireAt: Date;
+  // Etap V: okno przesuwne limitu partnera (chwile żądań z ostatnich 60 s).
+  hits?: Date[];
 };
 
 export type Collections = {
@@ -212,6 +261,9 @@ export type Collections = {
   waitlist: Collection<WaitlistDoc>;
   counters: Collection<CounterDoc>;
   resendEvents: Collection<ResendEventDoc>;
+  partnerIdempotency: Collection<PartnerIdempotencyDoc>;
+  partnerWebhooks: Collection<PartnerWebhookDoc>;
+  partnerEvents: Collection<PartnerEventDoc>;
 };
 
 type DbState = { client: MongoClient; db: Db; cols: Collections; memory: boolean };
@@ -263,6 +315,9 @@ async function init(): Promise<DbState> {
     waitlist: db.collection<WaitlistDoc>("waitlist"),
     counters: db.collection<CounterDoc>("counters"),
     resendEvents: db.collection<ResendEventDoc>("resendEvents"),
+    partnerIdempotency: db.collection<PartnerIdempotencyDoc>("partnerIdempotency"),
+    partnerWebhooks: db.collection<PartnerWebhookDoc>("partnerWebhooks"),
+    partnerEvents: db.collection<PartnerEventDoc>("partnerEvents"),
   };
   await ensureIndexes(cols);
   await seedEvents(cols.events);
@@ -297,6 +352,17 @@ async function ensureIndexes(cols: Collections) {
     cols.mails.createIndex({ providerId: 1 }, { sparse: true }),
     // Svix ponawia webhook najwyżej przez kilka dni.
     cols.resendEvents.createIndex({ receivedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }),
+    // Etap V: rezerwacje partnerów, z których powstają zdarzenia (sprzedaż, wygaśnięcie).
+    cols.reservations.createIndex(
+      { "partner.id": 1, status: 1, expiresAt: 1 },
+      { partialFilterExpression: { "partner.id": { $exists: true } } },
+    ),
+    // Klucze idempotencji partnera żyją 24 godziny, jak w Stripe.
+    cols.partnerIdempotency.createIndex({ createdAt: 1 }, { expireAfterSeconds: 24 * 3600 }),
+    cols.partnerWebhooks.createIndex({ partnerId: 1, active: 1 }),
+    // Jedno zdarzenie danego typu na rezerwację, nawet gdy dwie instancje zsynchronizują ją naraz.
+    cols.partnerEvents.createIndex({ reservationId: 1, type: 1 }, { unique: true }),
+    cols.partnerEvents.createIndex({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }),
   ]);
 }
 

@@ -43,3 +43,10 @@ export const loyaltyReleaseJob = (
   now: Date,
 ): JobDoc =>
   job(`loyalty-release:${reservationId}:${attempt}`, "loyalty-release", { reservationId, email, points, attempt }, now);
+
+/**
+ * Etap V, karta B: wysyłka jednego zdarzenia (`partnerEvents`) na jeden adres partnera.
+ * Wstawiane w transakcji ze znacznikiem na rezerwacji, więc zdarzenie bez wysyłki nie powstanie.
+ */
+export const partnerWebhookJob = (partnerEventId: string, webhookId: string, reservationId: string, now: Date): JobDoc =>
+  job(`partner-webhook:${partnerEventId}:${webhookId}`, "partner-webhook", { reservationId, partnerEventId, webhookId }, now);

@@ -162,6 +162,11 @@ const handlers: Record<JobDoc["topic"], (job: JobDoc) => Promise<void>> = {
   "loyalty-earn": handleLoyaltyEarn,
   "loyalty-release": handleLoyaltyRelease,
   "waitlist-offer": handleWaitlistOffer,
+  // Etap V w toku: wysyłkę zdarzeń do partnerów dopisze src/server/partner/webhooks.ts.
+  // Nic jeszcze nie wstawia zadań tego typu (brak syncPartnerEvents), więc ta gałąź nie działa.
+  "partner-webhook": async (job) => {
+    throw new PermanentJobError(`Wysyłka zdarzeń do partnerów jeszcze nie jest gotowa (${job._id})`);
+  },
 };
 
 async function processJob(job: JobDoc): Promise<"done" | "retry" | "dead"> {

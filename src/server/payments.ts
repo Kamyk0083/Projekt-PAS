@@ -5,7 +5,7 @@ import { AppError, badRequest, notFound } from "./errors";
 import { getEventDoc } from "./events";
 import { loyaltyEarnJob, loyaltyReleaseJob, ticketEmailJob } from "./jobs";
 import { spendMarker, spendPoints } from "./loyalty";
-import { isPaid, markWaitlistDone, parseReservationId, seatKey, ticketCode } from "./reservations";
+import { isPaid, markWaitlistDone, parseReservationId, seatKey, soldByPartner, ticketCode } from "./reservations";
 import { callStripe } from "./stripe";
 import { formatDay, formatPrice, formatTime } from "@/lib/format";
 import { seatLabel } from "@/lib/hall";
@@ -45,7 +45,8 @@ export async function startCheckout(rawId: string, requestedPoints = 0): Promise
   const reservationId = parseReservationId(rawId);
   const { reservations } = await collections();
   const doc = await reservations.findOne({ _id: reservationId }, { maxTimeMS: config.dbOpTimeoutMs });
-  if (!doc) throw notFound("rezerwacja");
+  // Etap V: rezerwację z API partnera sprzedaje partner, nie Stripe (bez podwójnej sprzedaży).
+  if (!doc || soldByPartner(doc)) throw notFound("rezerwacja");
   if (isPaid(doc)) throw alreadyPaid();
   if (doc.status !== "held" || doc.expiresAt <= new Date()) throw expired();
 

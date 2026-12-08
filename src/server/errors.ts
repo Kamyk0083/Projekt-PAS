@@ -5,7 +5,7 @@ export class AppError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly opts: { retryable?: boolean; retryAfterSec?: number } = {},
+    readonly opts: { retryable?: boolean; retryAfterSec?: number; headers?: Record<string, string> } = {},
   ) {
     super(message);
   }

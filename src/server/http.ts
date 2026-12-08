@@ -13,13 +13,19 @@ export function inFlightCount() {
   return inFlight.n;
 }
 
-type RouteOptions = { pool: "read" | "write"; rateLimitScope?: string };
+type RouteOptions = {
+  pool: "read" | "write";
+  rateLimitScope?: string;
+  // Etap V: API partnera ma własny format błędów ({ error: { code, message } }).
+  errorFormat?: (err: AppError) => Response;
+};
 type Handler<C> = (req: Request, ctx: C) => Promise<Response>;
 
 export function route<C>(opts: RouteOptions, handler: Handler<C>): Handler<C> {
+  const fail = opts.errorFormat ?? errorResponse;
   return async (req, ctx) => {
     if (inFlight.n >= MAX_IN_FLIGHT) {
-      return errorResponse(
+      return fail(
         new AppError(503, "OVERLOADED", "Serwer jest przeciążony. Spróbuj za chwilę.", {
           retryable: true,
           retryAfterSec: 2,
@@ -31,7 +37,7 @@ export function route<C>(opts: RouteOptions, handler: Handler<C>): Handler<C> {
       if (opts.rateLimitScope) await takeToken(clientKeyFrom(req), opts.rateLimitScope);
       return await pools[opts.pool].run(() => handler(req, ctx));
     } catch (err) {
-      return errorResponse(toAppError(err));
+      return fail(toAppError(err));
     } finally {
       inFlight.n--;
     }
@@ -46,9 +52,13 @@ export function json(body: unknown, init: ResponseInit = {}): Response {
 
 export function errorResponse(err: AppError): Response {
   const body: ApiErrorBody = { error: err.message, errorCode: err.code, retryable: err.opts.retryable ?? false };
-  const headers: Record<string, string> = {};
+  return json(body, { status: err.status, headers: errorHeaders(err) });
+}
+
+export function errorHeaders(err: AppError): Record<string, string> {
+  const headers: Record<string, string> = { ...err.opts.headers };
   if (err.opts.retryAfterSec) headers["Retry-After"] = String(err.opts.retryAfterSec);
-  return json(body, { status: err.status, headers });
+  return headers;
 }
 
 export async function readJson(req: Request): Promise<unknown> {

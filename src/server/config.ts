@@ -114,6 +114,32 @@ export const config = {
     if (vercelHost) return `https://${vercelHost}`;
     return `http://localhost:${process.env.PORT || 3000}`;
   },
+  // Etap V: partnerzy. Klucze API tylko jako hashe SHA-256 ("partner-a:<hex>,partner-b:<hex>"),
+  // więc wyciek env nie zdradza klucza. Klucz generuje i pokazuje raz `npm run partner:key`.
+  get partner() {
+    const keys = (process.env.PARTNER_KEYS || "")
+      .split(",")
+      .map((pair) => pair.trim())
+      .filter(Boolean)
+      .map((pair) => {
+        const [id, hash] = pair.split(":").map((s) => s.trim());
+        return { id, hash: (hash || "").toLowerCase() };
+      })
+      .filter((k) => /^[a-z0-9-]{1,40}$/.test(k.id) && /^[0-9a-f]{64}$/.test(k.hash));
+    return {
+      keys,
+      // 60 żądań w dowolnych 60 sekundach na klucz, łącznie API i MCP.
+      ratePerMinute: num("PARTNER_RATE_LIMIT_PER_MINUTE", 60),
+      // Sekret serwera, z którego wyliczamy sekrety webhooków (HMAC z ID webhooka):
+      // w bazie nie leży żaden sekret partnera.
+      webhookSigningKey: process.env.PARTNER_WEBHOOK_SIGNING_KEY || "",
+      webhookTimeoutMs: num("PARTNER_WEBHOOK_TIMEOUT_MS", 10_000),
+      maxWebhooks: num("PARTNER_MAX_WEBHOOKS", 5),
+      // Tylko lokalnie i w testach: zgoda na adresy prywatne (np. http://127.0.0.1). Na Vercelu
+      // zawsze wyłączone, żeby partner nie kazał nam pukać do sieci wewnętrznej (SSRF).
+      allowPrivateWebhooks: !process.env.VERCEL && bool("PARTNER_WEBHOOK_ALLOW_PRIVATE", false),
+    };
+  },
   // Etap I: zakup bez płatności (POST /purchase). Domyślnie wyłączony, bo od etapu II
   // bilet wydajemy dopiero po opłaceniu. Włącza się tylko do testów kryteriów etapu I.
   get legacyPurchase() {
