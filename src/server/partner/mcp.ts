@@ -1,5 +1,5 @@
 import { createMcpHandler } from "mcp-handler";
-import { z } from "zod";
+import { z } from "../zod";
 import { toAppError } from "../errors";
 import { eventDetails, freeSeats, getEventDoc, listEvents, takenCounts } from "../events";
 import { parseReservationInput, reserve } from "../reservations";
@@ -21,6 +21,9 @@ const whenFmt = new Intl.DateTimeFormat("pl-PL", {
   minute: "2-digit",
   timeZone: "Europe/Warsaw",
 });
+
+// Godzina wygaśnięcia blokady: "01:08" (czas warszawski), bez dnia tygodnia w mianowniku.
+const timeFmt = new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Warsaw" });
 
 type ToolResult = {
   content: { type: "text"; text: string }[];
@@ -169,7 +172,7 @@ export function buildPartnerMcpHandler(partnerId: string) {
             const { reservationId, expiresAt, amount } = await reserve(input, undefined, { partnerId, channel: "mcp" });
             const paymentUrl = paymentUrlFor(reservationId);
             return ok(
-              `Zarezerwowano ${seatLabel(input.seatId)} do ${whenFmt.format(new Date(expiresAt))}. ` +
+              `Zarezerwowano ${seatLabel(input.seatId)}. Miejsce czeka na zapłatę do ${timeFmt.format(new Date(expiresAt))}. ` +
                 `Przekaż użytkownikowi link do zapłaty (${formatPrice(amount)}): ${paymentUrl}`,
               { reservationId, expiresAt, paymentUrl, amount, priceLabel: formatPrice(amount), seatId: input.seatId },
             );

@@ -47,6 +47,11 @@
   transition: color 160ms ease, background-color 160ms ease;
 }
 
+.nav a[aria-current="page"] {
+  color: var(--ink);
+  background: var(--surface);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .nav a:hover {
     color: var(--ink);
@@ -58,5 +63,23 @@
   .header {
     background: var(--bg);
     backdrop-filter: none;
+  }
+}
+
+/* Telefon: trzy linki i logo nie mieszczą się w 375 px. Zostaje sama ikona kina
+   (link ma aria-label), a linki dostają mniejsze odstępy. */
+@media (max-width: 560px) {
+  .inner {
+    gap: 8px;
+  }
+  .brandText {
+    display: none;
+  }
+  .nav {
+    gap: 0;
+    font-size: 13.5px;
+  }
+  .nav a {
+    padding: 8px 9px;
   }
 }

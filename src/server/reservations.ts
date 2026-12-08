@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { ClientSession } from "mongodb";
-import { z } from "zod";
+import { z } from "./zod";
 import { collections, duplicateKeyField, getDb, isDuplicateKey, type ReservationDoc } from "./db";
 import { config } from "./config";
 import { AppError, badRequest, notFound } from "./errors";
@@ -12,15 +12,18 @@ import { isSeatInHall } from "@/lib/hall";
 import { maxPointsFor, pointsToGrosze } from "@/lib/loyalty";
 import type { EmailStatus, ReservationStatus, ReservationView } from "@/lib/types";
 
+// Brak pola albo zły typ: krótki komunikat zamiast "oczekiwano string, otrzymano undefined".
+const text = () =>
+  z.string({ error: (iss) => (iss.input === undefined ? "pole jest wymagane." : "wartość musi być tekstem.") });
+
 export const reservationInput = z.object({
-  eventId: z.string().trim().min(1).max(100),
-  seatId: z.string().trim().toUpperCase().min(2).max(10),
-  customerName: z
-    .string()
+  eventId: text().trim().min(1).max(100),
+  seatId: text().trim().toUpperCase().min(2).max(10),
+  customerName: text()
     .trim()
     .min(2, "Podaj imię (co najmniej 2 znaki).")
     .max(80, "Imię może mieć najwyżej 80 znaków."),
-  email: z.string().trim().toLowerCase().max(200).pipe(z.email("Podaj poprawny adres e-mail.")),
+  email: text().trim().toLowerCase().max(200).pipe(z.email("Podaj poprawny adres e-mail.")),
 });
 
 export type ReservationInput = z.infer<typeof reservationInput>;

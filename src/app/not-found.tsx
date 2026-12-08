@@ -1,5 +1,8 @@
 import Link from "next/link";
+import type { Metadata } from "next";
 import styles from "./status.module.css";
+
+export const metadata: Metadata = { title: "Nie znaleziono" };
 
 export default function NotFound() {
   return (
