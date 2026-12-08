@@ -11,3 +11,6 @@ coverage
 
 .vercel
 .env*
+
+# Plik dla asystentów AI generowany przez `next dev`: nie trzymamy go w repo.
+AGENTS.md
