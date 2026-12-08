@@ -13,6 +13,7 @@ export function SiteHeader() {
         <nav aria-label="Główna" className={styles.nav}>
           <Link href="/">Repertuar</Link>
           <Link href="/status">Stan systemu</Link>
+          <Link href="/docs">Dla partnerów</Link>
         </nav>
       </div>
     </header>

@@ -72,6 +72,14 @@ export type ReservationDoc = {
   refund?: { sessionId: string; paymentIntentId: string; status: "pending" | "succeeded"; refundId?: string };
   // Etap IV: rezerwacja założona dla osoby z listy oczekujących (oferta miejsca).
   waitlistId?: string;
+  // Etap V: rezerwacja założona kluczem partnera (API albo asystent AI przez MCP).
+  // Partner widzi tylko rezerwacje ze swoim `partnerId` i tylko o nich dostaje zdarzenia.
+  partnerId?: string;
+  partnerChannel?: "api" | "mcp";
+  // "partner": sprzedaż potwierdzona przez partnera (POST .../confirm), bez płatności u nas.
+  soldBy?: "partner" | "customer";
+  // Chwila, w której zdarzenie reservation.expired trafiło do kolejki (najwyżej raz).
+  partnerExpiredAt?: Date;
 };
 
 // Wpis na liście oczekujących (etap IV). Kolejność wyznacza `seq` (licznik na seans), a nie
@@ -154,12 +162,20 @@ export type StripeEventDoc = {
 // loyalty-earn: naliczenie punktów za zakup; loyalty-release: zwrot punktów, za które
 // nie doszło do zapłaty (kompensacja). Oba dotykają Voucherify, więc idą przez kolejkę.
 // waitlist-offer (etap IV): mail do osoby z listy, która dostała miejsce (karta B -> karta C).
-export type JobTopic = "ticket-email" | "loyalty-earn" | "loyalty-release" | "waitlist-offer";
+// partner-event (etap V): wysłanie zdarzenia (ticket.purchased, reservation.expired) na adresy partnera.
+export type JobTopic = "ticket-email" | "loyalty-earn" | "loyalty-release" | "waitlist-offer" | "partner-event";
 
 export type JobDoc = {
   _id: string;
   topic: JobTopic;
-  payload: { reservationId: string; email?: string; points?: number; attempt?: number; waitlistId?: string };
+  payload: {
+    reservationId: string;
+    email?: string;
+    points?: number;
+    attempt?: number;
+    waitlistId?: string;
+    partnerEventId?: string;
+  };
   status: "pending" | "processing" | "done" | "dead";
   deliveryCount: number;
   visibleAt: Date;
@@ -198,6 +214,43 @@ export type RateBucketDoc = {
   expireAt: Date;
 };
 
+// ---- Etap V: partnerzy ---------------------------------------------------------
+
+// Adres, na który partner chce dostawać zdarzenia. Sekret służy do podpisu (HMAC-SHA256),
+// więc trzymamy go jawnie: bez niego nie podpiszemy zdarzenia.
+export type PartnerWebhookDoc = {
+  _id: string; // webhookId: "wh_" + losowe znaki
+  partnerId: string;
+  url: string;
+  secret: string;
+  active: boolean; // unikalny indeks (partnerId, url) tylko dla aktywnych
+  createdAt: Date;
+  disabledAt?: Date;
+  lastDeliveryAt?: Date;
+  lastError?: string;
+};
+
+export type PartnerEventType = "ticket.purchased" | "reservation.expired";
+
+// Zdarzenie dla partnera. Treść (`body`) zapisujemy raz, przy powstaniu zdarzenia,
+// więc każda próba doręczenia wysyła dokładnie te same bajty (zmienia się tylko X-Timestamp).
+export type PartnerEventDoc = {
+  _id: string; // id zdarzenia: "evt_" + losowe znaki
+  partnerId: string;
+  type: PartnerEventType;
+  reservationId: string;
+  createdAt: Date;
+  body: string; // JSON { id, type, createdAt, data }
+  deliveredTo: string[]; // webhookId, które potwierdziły odbiór (2xx)
+};
+
+// Limit żądań partnera: przesuwane okno (znaczniki czasu z ostatniej minuty).
+export type PartnerRateDoc = {
+  _id: string; // partnerId
+  hits: Date[];
+  expireAt: Date;
+};
+
 export type Collections = {
   events: Collection<EventDoc>;
   seats: Collection<SeatDoc>;
@@ -212,6 +265,9 @@ export type Collections = {
   waitlist: Collection<WaitlistDoc>;
   counters: Collection<CounterDoc>;
   resendEvents: Collection<ResendEventDoc>;
+  partnerWebhooks: Collection<PartnerWebhookDoc>;
+  partnerEvents: Collection<PartnerEventDoc>;
+  partnerRate: Collection<PartnerRateDoc>;
 };
 
 type DbState = { client: MongoClient; db: Db; cols: Collections; memory: boolean };
@@ -263,6 +319,9 @@ async function init(): Promise<DbState> {
     waitlist: db.collection<WaitlistDoc>("waitlist"),
     counters: db.collection<CounterDoc>("counters"),
     resendEvents: db.collection<ResendEventDoc>("resendEvents"),
+    partnerWebhooks: db.collection<PartnerWebhookDoc>("partnerWebhooks"),
+    partnerEvents: db.collection<PartnerEventDoc>("partnerEvents"),
+    partnerRate: db.collection<PartnerRateDoc>("partnerRate"),
   };
   await ensureIndexes(cols);
   await seedEvents(cols.events);
@@ -297,6 +356,18 @@ async function ensureIndexes(cols: Collections) {
     cols.mails.createIndex({ providerId: 1 }, { sparse: true }),
     // Svix ponawia webhook najwyżej przez kilka dni.
     cols.resendEvents.createIndex({ receivedAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }),
+    // Etap V: rezerwacje partnera, które wygasły, a zdarzenie jeszcze nie poszło.
+    cols.reservations.createIndex(
+      { partnerExpiredAt: 1, status: 1, expiresAt: 1 },
+      { partialFilterExpression: { partnerId: { $type: "string" } } },
+    ),
+    cols.partnerWebhooks.createIndex(
+      { partnerId: 1, url: 1 },
+      { unique: true, partialFilterExpression: { active: true } },
+    ),
+    cols.partnerEvents.createIndex({ reservationId: 1, type: 1 }, { unique: true }),
+    cols.partnerEvents.createIndex({ createdAt: 1 }, { expireAfterSeconds: 30 * 24 * 3600 }),
+    cols.partnerRate.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
   ]);
 }
 

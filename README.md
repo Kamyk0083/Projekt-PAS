@@ -1,10 +1,12 @@
-# Kino Pasaż: kasa biletowa (Projekt PAS S01, etapy I–IV, wariant Kino)
+# Kino Pasaż: kasa biletowa (Projekt PAS S01, etapy I–V, wariant Kino)
 
 Klient wybiera seans i wolny fotel, rezerwuje go (fotel jest trzymany przez 15 minut i dla innych wygląda na zajęty), może część ceny zapłacić punktami z konta lojalnościowego, resztę dopłaca kartą na stronie Stripe Checkout i po powrocie widzi bilet z kodem oraz podsumowaniem (ile kartą, ile punktami, ile punktów zebrał). To samo podsumowanie dostaje mailem. Jeśli przerwie płatność, wraca do sklepu i może zapłacić jeszcze raz, dopóki rezerwacja jest ważna. Jeśli nie zdąży, rezerwacja przepada, fotel wraca do puli, a punkty wracają na konto.
 
 Od etapu IV wyprzedany seans ma listę oczekujących: klient zapisuje się e-mailem i widzi swoje miejsce w kolejce. Gdy czyjaś rezerwacja wygaśnie, fotel dostaje pierwsza osoba z kolejki (zwykła rezerwacja na 15 minut) i mail z linkiem do zapłaty. Gdy nie zapłaci albo mail do niej nie dojdzie, fotel przechodzi na następną osobę.
 
-Stos: Next.js 16 (App Router, route handlers), MongoDB (transakcje, replica set), Stripe Checkout, Voucherify (punkty) i Resend (maile) — wszystkie trzy w trybie testowym, Motion, Phosphor Icons, Vitest.
+Od etapu V system jest otwarty dla partnerów: porównywarka repertuarów albo biuro podróży dostaje klucz API, przegląda seanse, rezerwuje miejsce dla swojego klienta i potwierdza sprzedaż (rozliczamy się raz w miesiącu, więc bez Stripe'a). Partner widzi tylko swoje rezerwacje i dostaje podpisane zdarzenia: bilet sprzedany, rezerwacja wygasła. Asystent AI łączy się z naszym serwerem MCP, wyszukuje seans, sprawdza wolne miejsca i rezerwuje fotel, a użytkownikowi podaje link do płatności. Dokumentacja dla partnerów jest na stronie `/docs`.
+
+Stos: Next.js 16 (App Router, route handlers), MongoDB (transakcje, replica set), Stripe Checkout, Voucherify (punkty) i Resend (maile) — wszystkie trzy w trybie testowym, serwer MCP (`mcp-handler` 2, `@modelcontextprotocol/server` 2), Motion, Phosphor Icons, Vitest.
 
 ## Uruchomienie
 
@@ -98,7 +100,22 @@ Zmiany w etapie IV:
 
 Miejsce dla osoby z listy to zwykła rezerwacja z etapu I (`reservationId`, `expiresAt`, `amount`), więc płaci się za nią tak samo, także punktami. `offerExpiresAt` to `expiresAt` tej rezerwacji.
 
-Błędy mają postać `{ error, errorCode, retryable }` (celowo nie `code`, bo `code` to kod biletu): `400 VALIDATION`, `404 NOT_FOUND`, `409 SEAT_TAKEN`, `410 RESERVATION_EXPIRED`, `422 IDEMPOTENCY_MISMATCH`, `429 RATE_LIMITED` i `503 OVERLOADED / DEPENDENCY_UNAVAILABLE` (oba z `Retry-After`).
+Zmiany w etapie V (API partnerów pod `/api/partner/v1`, klucz w `Authorization: Bearer <klucz>`, limit 60 żądań na minutę na klucz, odmowy w postaci `{ error: { code, message } }`):
+
+| Karta | Endpoint | Zwraca |
+| --- | --- | --- |
+| A | `GET /api/partner/v1/events`, `GET /api/partner/v1/events/:id` | to samo co `GET /api/events` i `GET /api/events/:id` |
+| A | `POST /api/partner/v1/reservations` `{ eventId, seatId, customerName, email }` | `201 { reservationId, expiresAt, amount }`. `Idempotency-Key` jak w Stripe: ponowienie z tą samą treścią to ta sama odpowiedź (`201`, `Idempotent-Replayed: true`), inna treść `422 IDEMPOTENCY_MISMATCH`; klucze osobne dla każdego partnera |
+| A | `POST /api/partner/v1/reservations/:id/confirm` | `200 { code }`: sprzedaż przez partnera bez płatności, ponowienie daje ten sam kod. Odmowy: `410 RESERVATION_EXPIRED`, `409 ALREADY_PAID` (klient zapłacił sam), `404` (brak albo cudza) |
+| A | `GET /api/partner/v1/reservations/:id` | `{ status, expiresAt, code? }`, `status` jak w etapie II (`held`, `paid`, `expired`); dodatkowo `eventId`, `seatId`, `amount`, `channel` (`api`/`mcp`), `soldBy` (`partner`/`customer`). Cudza: `404` |
+| B | `POST /api/partner/v1/webhooks` `{ url }` | `201 { webhookId, secret }`; ten sam adres drugi raz: `200` i ten sam wpis. `400` dla adresu spoza https albo w sieci prywatnej, `409 WEBHOOK_LIMIT` ponad 5 adresów |
+| B | `DELETE /api/partner/v1/webhooks/:id` | `200 { webhookId, active: false }`, ponowienie to samo, cudzy `404` |
+| B | zdarzenie do partnera | `POST` na adres partnera z ciałem `{ id, type, createdAt, data }`, `type`: `ticket.purchased` albo `reservation.expired`; nagłówki `X-Timestamp` (sekundy) i `X-Signature` = hex(HMAC-SHA256(secret, `X-Timestamp.ciało`)); partner odpowiada 2xx |
+| C | `POST /api/mcp` | serwer MCP (Streamable HTTP) z narzędziami `search_events`, `get_seats`, `reserve_seat` (`reservationId`, `expiresAt`, `paymentUrl`) i `get_reservation`; ten sam klucz i ten sam limit |
+
+Wspólne odmowy partnerów: `401 UNAUTHORIZED` (brak albo zły klucz, z `WWW-Authenticate: Bearer`), `429 RATE_LIMITED` (z `Retry-After` i `X-RateLimit-*`), pozostałe kody jak niżej.
+
+Błędy publicznego API mają postać `{ error, errorCode, retryable }` (celowo nie `code`, bo `code` to kod biletu): `400 VALIDATION`, `404 NOT_FOUND`, `409 SEAT_TAKEN`, `410 RESERVATION_EXPIRED`, `422 IDEMPOTENCY_MISMATCH`, `429 RATE_LIMITED` i `503 OVERLOADED / DEPENDENCY_UNAVAILABLE` (oba z `Retry-After`).
 
 `seatId` ma format `"F7"` (rząd A–H, miejsce 1–10). Dane przykładowe: 3 seanse w 2 salach po 8×10 foteli.
 
@@ -162,6 +179,21 @@ Kontrakt wewnętrzny między kartami (ustalony przez lidera):
 
 Kiedy kolejka się przesuwa. Fotel zwalnia się po cichu (`expiresAt` mija), a Vercel Cron na darmowym planie budzi nas najwyżej raz dziennie. Dlatego kolejka nie czeka na crona, tylko „dogania” stan (`advanceWaitlist`) przy każdym żądaniu dotyczącym seansu: `GET /api/events/:id` (mapę odpytuje każdy oglądający), `POST /api/reservations`, `POST /api/events/:id/waitlist`, `GET /api/waitlist/:id` (odpytuje go strona osoby z listy), `DELETE`, webhook Resenda. Do tego worker w procesie serwera (lokalnie co 3 s) i dzienny cron z `vercel.json` jako siatka bezpieczeństwa. Mail z nowej oferty wychodzi zaraz po odpowiedzi (`after()`), a odpytywanie zleca przebieg workera najwyżej raz na kilka sekund w instancji.
 
+**Etap V: partnerzy**
+
+| Adres | Karta | Co robi |
+| --- | --- | --- |
+| `/docs` | A, B, C | dokumentacja dla partnerów: klucz i limit, błędy, endpointy z przykładami `curl`, `Idempotency-Key`, zdarzenia, sprawdzanie podpisu (Node i Python), serwer MCP i test w MCP Inspectorze |
+| `/rezerwacja/:reservationId` | C | `paymentUrl` z `reserve_seat`: ten sam ekran płatności co w etapach II–IV, więc użytkownik asystenta płaci jak każdy klient |
+
+Kontrakt wewnętrzny między kartami (ustalony przez lidera):
+
+- **Jedna logika rezerwacji dla A i C.** Karta A (`/api/partner/v1/reservations`) i karta C (`reserve_seat`) wołają tę samą funkcję `reserve()` z etapu I z trzecim argumentem `owner = { partnerId, channel: "api" | "mcp" }`. Rezerwacja dostaje `partnerId` i `partnerChannel`. Stan i sprzedaż partnera są w `src/server/partner/reservations.ts` (`ownedReservation`, `statusOf`, `confirmPartnerSale`), też wspólne dla A i C. Klucz idempotencji partnera zapisujemy jako `partner:<partnerId>:<klucz>`, więc nie zderzy się z kluczem innego partnera ani sklepu.
+- **Skąd karta B wie o sprzedaży.** Każde miejsce, które zmienia rezerwację partnera na opłaconą, woła `enqueuePartnerEvent("ticket.purchased", …)` z `src/server/partner/events.ts` **w tej samej transakcji**: webhook Stripe'a (klient zapłacił za miejsce od asystenta), `confirm` partnera i stary zakup z etapu I. Funkcja zapisuje zdarzenie w `partnerEvents` (z gotowym ciałem) i zadanie `partner-event:<typ>:<reservationId>` w `jobs` (transactional outbox). Bilet bez zdarzenia nie powstanie.
+- **Skąd karta B wie o wygaśnięciu.** Wygaśnięcie nie ma swojego zapisu (mija `expiresAt`), więc łapie je skaner `emitPartnerExpirations()`: warunkowo ustawia `reservations.partnerExpiredAt` i w tej samej transakcji wstawia zdarzenie `reservation.expired`. Znacznik gwarantuje jedno zdarzenie na rezerwację. Skaner chodzi w każdym przebiegu workera, a przebieg zlecają (`after()`) żądania partnera (`GET` stanu, `confirm`, `events/:id`, MCP) i mapa sali, tak jak kolejka w etapie IV. Cron raz dziennie to siatka bezpieczeństwa.
+- **Doręczenie.** Worker obsługuje `partner-event`: wysyła zdarzenie na każdy aktywny adres partnera, który jeszcze go nie potwierdził (`partnerEvents.deliveredTo`), więc ponowienie nie wysyła drugi raz tam, gdzie się udało. Ciało jest zapisane raz, przy powstaniu zdarzenia; przy ponowieniu zmienia się tylko `X-Timestamp` i podpis. Zdarzenia partnerów nie mają wspólnego bezpiecznika (jeden leżący partner nie wstrzymuje innych) i mają dłuższy limit prób (24, backoff do 5 minut, razem około godziny), potem DLQ.
+- **Klucz i limit.** `authenticatePartner()` i `takePartnerRequest()` z `src/server/partner/auth.ts` są wspólne dla API (`partnerRoute` w `src/server/http.ts`) i MCP (`/api/mcp`): jeden licznik na klucz.
+
 **Model danych (MongoDB)**
 
 | Kolekcja | Klucz | Rola |
@@ -179,6 +211,11 @@ Kiedy kolejka się przesuwa. Fotel zwalnia się po cichu (`expiresAt` mija), a V
 | `waitlist` | `_id` = UUID (`waitlistId`) | etap IV: wpis na liście: seans, e-mail, imię, `seq` (kolejność), `status`, `active` (unikalny indeks `eventId + email` tylko dla aktywnych), bieżąca oferta (`reservationId`, `seatId`, `mailDeadline`, `notifiedAt`, `deliveredAt`, `undeliveredAt`), `missedReason` |
 | `counters` | `_id` = `waitlist:<eventId>` | licznik kolejności na liście seansu (w transakcji z zapisem) |
 | `resendEvents` | `_id` = `svix-id` | obsłużone webhooki Resenda (deduplikacja), TTL 30 dni |
+| `partnerWebhooks` | `_id` = `wh_…` (`webhookId`) | etap V: adres partnera, sekret do podpisu, `active` (unikalny indeks `partnerId + url` tylko dla aktywnych), ślad ostatniego doręczenia i błędu |
+| `partnerEvents` | `_id` = `evt_…` (`id` zdarzenia) | etap V: zdarzenie dla partnera z gotowym ciałem i listą adresów, które je potwierdziły; unikalne `(reservationId, type)`, TTL 30 dni |
+| `partnerRate` | `_id` = `partnerId` | etap V: znaczniki czasu żądań z ostatniej minuty (przesuwane okno limitu), TTL |
+
+Etap V dokłada `reservations.partnerId`, `partnerChannel` (`api`/`mcp`), `soldBy` (`partner` przy sprzedaży przez partnera) i `partnerExpiredAt` oraz zadanie `partner-event` w `jobs`.
 
 Etap IV dokłada też `reservations.waitlistId` (rezerwacja z oferty), `mails.providerId`, `mails.deliveredAt`, `mails.bouncedAt` i zadanie `waitlist-offer` w `jobs`.
 
@@ -264,6 +301,23 @@ Nowe zagrożenia dotyczą tego, że punkty są pieniądzem, a saldo jest poza na
 - *Seans się zaczął.* Po rozpoczęciu nie rozdajemy ofert i nie przyjmujemy zapisów (`409 EVENT_STARTED`).
 - *Dane osobowe.* `waitlistId` działa jak link (UUID): kto go zna, widzi stan i może się wypisać, ale nie zobaczy adresu (maskowany). Do Resenda idzie e-mail, imię i treść oferty, w tagach tylko identyfikatory. `/status` pokazuje same liczby.
 
+**Etap V: partnerzy, zdarzenia i asystent AI**
+
+- *Partner A czyta albo sprzedaje rezerwację partnera B.* Każde zapytanie o rezerwację ma w warunku `partnerId` z klucza, a cudza rezerwacja daje ten sam `404` co nieistniejąca (nie zdradzamy, że istnieje). Tak samo webhooki (`DELETE` cudzego to `404`) i narzędzie `get_reservation`. Zdarzenia idą tylko do właściciela. Test: partner B dostaje `404` przy `GET`, `confirm` i w MCP.
+- *Klucz idempotencji jednego partnera oddaje rezerwację innego.* Klucze partnerów mają przestrzeń nazw (`partner:<id>:<klucz>`), a ponowienie bez klucza („ta sama osoba, ten sam fotel”) też sprawdza właściciela. Test: ten sam `Idempotency-Key` u dwóch partnerów daje dwie różne rezerwacje.
+- *Ten sam klucz z inną treścią (błąd po stronie partnera).* Jak w Stripe: klucz wiąże całą treść, więc inny klient czy e-mail to `422 IDEMPOTENCY_MISMATCH`, a nie cicha podmiana.
+- *Wyciek albo zgadywanie klucza.* Klucze tylko w env serwera (`PARTNER_KEYS`), poza repo; porównanie skrótów SHA-256 w stałym czasie, bez wczesnego wyjścia. Na Vercelu brak zmiennej znaczy „żaden klucz nie przejdzie”, lokalne klucze testowe działają tylko poza Vercelem. Klucz nigdy nie trafia do adresu URL ani do logów. Nowe klucze: `node scripts/partner-keys.mjs`.
+- *Partner (albo asystent w pętli) zalewa API.* Limit 60 żądań na minutę na klucz, wspólny dla API i MCP, w przesuwanym oknie trzymanym w bazie (wspólny dla instancji). Przesuwane okno, a nie token bucket: 61. żądanie w ciągu dowolnych 60 sekund zawsze dostaje `429` z `Retry-After`. Odrzucone żądanie nie zużywa limitu. Do tego load shedding i pule z etapu I. Test: 60 przechodzi, 61. i MCP dostają `429`, drugi klucz działa dalej.
+- *Podrobione zdarzenie u partnera.* Podpis `X-Signature` = HMAC-SHA256 sekretem znanym tylko nam i partnerowi, z `X-Timestamp.ciało`, więc nie da się go przenieść na inne ciało ani inną chwilę. `/docs` pokazuje sprawdzanie podpisu w stałym czasie i odrzucanie starych znaczników (powtórzenie). Test: podpis zgadza się z sekretem partnera, nie zgadza z innym.
+- *Adres partnera wskazuje naszą sieć (SSRF): `http://169.254.169.254`, `localhost`, `10.x`.* Rejestrujemy tylko `https://` bez loginu w adresie i bez adresów prywatnych; przy każdej wysyłce sprawdzamy jeszcze, na co wskazuje nazwa w DNS. Przekierowań nie śledzimy, odpowiedzi nie czytamy. Test: osiem złych adresów to `400`. Ograniczenie: między sprawdzeniem DNS a połączeniem nazwa teoretycznie może się zmienić (DNS rebinding); ryzyko jest małe, bo odpowiedzi nie czytamy, a wysyłamy tylko podpisane zdarzenie.
+- *Serwer partnera leży albo odpowiada wolno.* Timeout 5 s, każda odpowiedź spoza 2xx to porażka, zadanie wraca do kolejki z backoffem (do 5 minut), łącznie około godziny prób, potem DLQ. Zdarzenia partnerów nie mają wspólnego bezpiecznika, więc jeden leżący partner nie zatrzymuje pozostałych. Stan zawsze da się odczytać przez `GET /reservations/:id`. Test: odpowiedź `500`, potem `200`: to samo zdarzenie, to samo ciało.
+- *Zdarzenie przychodzi dwa razy albo w innej kolejności.* Dostarczamy co najmniej raz: stałe `id` i stałe ciało przy ponowieniach, a partner deduplikuje po `id` (opisane w `/docs`). Adres, który już potwierdził, nie dostaje zdarzenia ponownie. Kolejności nie obiecujemy: płatność tuż po wygaśnięciu (wolny fotel sprzedajemy, etap II) da `ticket.purchased` po `reservation.expired`, co `/docs` opisuje wprost.
+- *Sprzedaż bez zdarzenia albo zdarzenie bez sprzedaży.* `ticket.purchased` powstaje w tej samej transakcji co bilet (outbox), a `reservation.expired` w tej samej transakcji co znacznik `partnerExpiredAt`; dwa równoległe skanery nie zdublują zdarzenia (warunek na znacznik i unikalne `(reservationId, type)`).
+- *Partner potwierdza po czasie.* `confirm` to warunkowy zapis „held i niewygasła → paid” razem ze zmianą fotela na `sold`; po czasie `410`, a gdy fotel przejął ktoś inny, transakcja się wycofuje. Ponowienie `confirm` oddaje ten sam kod. Gdy klient zapłacił sam (link od asystenta), `confirm` daje `409 ALREADY_PAID`, a gdyby klient zapłacił po `confirm`, webhook Stripe'a rozpozna drugą płatność i odda pieniądze (etap II).
+- *Asystent AI płaci albo ktoś wymusza płatność przez MCP.* MCP nie ma narzędzia płatności ani potwierdzenia sprzedaży: `reserve_seat` daje tylko `paymentUrl` na nasz zwykły ekran płatności. Pieniądze obsługuje wyłącznie Stripe Checkout w przeglądarce użytkownika.
+- *Asystent dostaje niejasny błąd i zgaduje.* Odmowy narzędzi wracają jako wynik z `isError: true` i `{ error: { code, message } }` (np. `SEAT_TAKEN`), więc asystent może zaproponować inny fotel. Dane wejściowe sprawdza ta sama walidacja co w API (zod).
+- *Stare API przestaje działać.* Etap V nic nie zmienia w publicznych endpointach: sklep zakłada rezerwacje bez właściciela, a wszystkie testy etapów I–IV przechodzą bez zmian.
+
 ## Kryteria etapu I: jak je spełniamy
 
 | Kryterium | Zachowanie | Test |
@@ -312,12 +366,23 @@ Skrypt sprawdza zakup bez płatności z etapu I, więc na czas tego testu serwer
 
 Ten sam scenariusz po HTTP na działającym serwerze (krótki TTL, worker w procesie): zapis, wygaśnięcie, oferty, odbicie przy wysyłce, wypisanie, podpisany i podrobiony webhook, brak zapłaty.
 
+## Etap V: co sprawdzają testy
+
+`tests/partner.test.ts` (18 przypadków). Stripe jest atrapą jak w etapie II, a zdarzenia do partnera idą prawdziwym HTTP na lokalny serwer testowy; podpis sprawdzamy tak, jak opisuje `/docs`.
+
+| Obszar | Co jest sprawdzone |
+| --- | --- |
+| A. API | brak klucza, zły klucz i klucz bez `Bearer` to `401 { error: { code, message } }`; `events` i `events/:id` równe publicznym; rezerwacja `201` i fotel zajęty w sklepie; `Idempotency-Key` (ta sama odpowiedź, `422` przy innej treści, klucze partnerów osobno); cudza rezerwacja `404` przy `GET` i `confirm`; `confirm` daje kod, ponowienie ten sam, fotel `sold`, bez maila; `confirm` po czasie `410`; 60 żądań przechodzi, 61. i MCP dostają `429` z `Retry-After`, drugi klucz działa |
+| B. zdarzenia | rejestracja `201` i ten sam wpis drugi raz; złe adresy i SSRF to `400`; `ticket.purchased` z poprawnym podpisem tylko do właściciela, powtórny przebieg nic nie wysyła; `reservation.expired` dokładnie raz i nic dla sprzedanych; odpowiedź `500` i ponowienie z tym samym ciałem; `DELETE` wyłącza adres, cudzy `404` |
+| C. MCP | bez klucza `401`; lista narzędzi; `search_events` → `get_seats` → `reserve_seat` z `paymentUrl` → `get_reservation`; rezerwacja z MCP widoczna w API partnera, niewidoczna dla innego; zajęty fotel to `isError` z `SEAT_TAKEN`; zapłata przez Stripe za miejsce od asystenta daje partnerowi podpisane `ticket.purchased` (`soldBy: customer`, `channel: mcp`) |
+
 ### Wdrożenie: warunek wstępny
 
 - **Trwała baza jest obowiązkowa.** Baza w pamięci nadaje się tylko lokalnie; na Vercelu każda instancja funkcji miałaby własną bazę. Ustaw `MONGODB_URI` na MongoDB Atlas (darmowy klaster M0 to replica set i obsługuje transakcje).
 - **Tryb testowy:** na czas testów ustaw `RESERVATION_TTL_SECONDS=120`. Skrypt chaosu ostrzega, gdy `expiresAt` wypada dalej niż za 2 minuty, a ustawiony czas widać też na `/status`.
 - **Etap IV:** w panelu Resend > Webhooks dodaj endpoint `https://<adres>/api/webhooks/resend` (zdarzenia `email.bounced`, `email.delivered`, opcjonalnie `email.failed`), a jego sekret `whsec_…` wpisz w `RESEND_WEBHOOK_SECRET`. Stan widać na `/status`. `vercel.json` ma cron raz dziennie (tyle pozwala darmowy plan); kolejka od niego nie zależy.
 - Na serverless worker nie działa w tle stale: mail wysyła się zaraz po zakupie (`after()`), a resztę zadań obsługuje `GET /api/cron/worker`. Kryteria od workera nie zależą.
+- **Etap V:** wygeneruj klucze `node scripts/partner-keys.mjs` i wpisz linię `PARTNER_KEYS=…` w Vercel > Settings > Environment Variables (bez niej żaden klucz nie przejdzie). Klucze `partner-a` i `partner-b` przekaż prowadzącemu. Serwer MCP: `https://<adres>/api/mcp` z nagłówkiem `Authorization: Bearer <klucz>` (MCP Inspector albo connector w Claude). Zdarzenia najprościej sprawdzić na webhook.site.
 - **Etap III:** `VOUCHERIFY_*`, `RESEND_API_KEY` i `MAIL_FROM` ustaw w Vercel > Settings > Environment Variables (nigdy w repo). Bez nich wdrożenie wstaje, ale punkty i maile są symulowane i widać to na `/status`. Zwroty punktów i naliczenia są zadaniami w kolejce, więc na serverless warto mieć crona na `GET /api/cron/worker`: bez niego kompensacje poczekają do następnego żądania, które obudzi workera.
 
 ## Struktura
@@ -326,6 +391,7 @@ Ten sam scenariusz po HTTP na działającym serwerze (krótki TTL, worker w proc
 src/app            strony i route handlers (API)
 src/server         logika serwera: baza, rezerwacje, płatności (Stripe), punkty (Voucherify), poczta (Resend),
                    lista oczekujących (waitlist.ts, waitlistMail.ts, resendWebhook.ts),
+                   partnerzy (partner/: klucze i limit, rezerwacje, zdarzenia, webhooki, serwer MCP),
                    kolejka, worker, bezpiecznik, limiter, bulkhead
 src/components     UI: mapa sali, formularz, licznik, bilet, stan systemu
 src/client         klient API odporny na błędy, hooki

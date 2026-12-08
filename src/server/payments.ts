@@ -5,6 +5,7 @@ import { AppError, badRequest, notFound } from "./errors";
 import { getEventDoc } from "./events";
 import { loyaltyEarnJob, loyaltyReleaseJob, ticketEmailJob } from "./jobs";
 import { spendMarker, spendPoints } from "./loyalty";
+import { enqueuePartnerEvent } from "./partner/events";
 import { isPaid, markWaitlistDone, parseReservationId, seatKey, ticketCode } from "./reservations";
 import { callStripe } from "./stripe";
 import { formatDay, formatPrice, formatTime } from "@/lib/format";
@@ -460,6 +461,8 @@ async function fulfill(session: Stripe.Checkout.Session): Promise<Outcome> {
       if (updated.matchedCount !== 1) throw new AlreadyHandled();
       // Etap IV: miejsce z listy oczekujących kupione, wpis kończy się jako "done".
       await markWaitlistDone(doc, now, dbSession);
+      // Etap V: rezerwacja partnera (np. z asystenta AI) opłacona przez klienta: zdarzenie dla partnera.
+      await enqueuePartnerEvent("ticket.purchased", doc, now, dbSession, code);
 
       const queue: JobDoc[] = [ticketEmailJob(doc._id, now)];
       // Punkty za zakup liczymy tylko od części zapłaconej kartą (karta A).

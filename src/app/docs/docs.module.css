@@ -1,0 +1,153 @@
+.page {
+  max-width: 52rem;
+  padding-block: clamp(24px, 5vw, 56px) 80px;
+}
+
+.intro h1 {
+  font-size: clamp(2rem, 5vw, 3rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  margin: 6px 0 14px;
+  text-wrap: balance;
+}
+
+.kicker {
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.lead {
+  color: var(--ink-2);
+  font-size: 1.0625rem;
+  max-width: 44rem;
+  text-wrap: pretty;
+}
+
+.toc {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+
+.toc a {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  text-decoration: none;
+  transition: border-color 160ms var(--ease-out), color 160ms var(--ease-out);
+}
+
+.toc a:hover,
+.toc a:focus-visible {
+  border-color: var(--accent-line);
+  color: var(--ink);
+}
+
+.section {
+  margin-top: 48px;
+  scroll-margin-top: 80px;
+}
+
+.section h2 {
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+  margin: 0 0 12px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.section h3 {
+  font-size: 1.0625rem;
+  margin: 28px 0 8px;
+}
+
+.section p,
+.section li {
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+.section ul {
+  padding-left: 1.2em;
+  display: grid;
+  gap: 8px;
+}
+
+.section strong {
+  color: var(--ink);
+}
+
+.section code {
+  font-family: var(--font-mono);
+  font-size: 0.875em;
+  color: var(--ink);
+  background: var(--surface);
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+}
+
+.code {
+  margin: 14px 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  background: var(--bg-raised);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.code code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+  color: var(--ink-2);
+  white-space: pre;
+}
+
+.tableWrap {
+  margin: 14px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.table th,
+.table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.table th {
+  color: var(--ink-3);
+  font-weight: 600;
+  font-size: 0.8125rem;
+  background: var(--bg-raised);
+}
+
+.table td {
+  color: var(--ink-2);
+}
+
+.table tr:last-child td {
+  border-bottom: 0;
+}
+
+.table td:first-child {
+  white-space: nowrap;
+}

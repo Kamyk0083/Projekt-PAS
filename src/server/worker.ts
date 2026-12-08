@@ -9,6 +9,7 @@ import { buildTicketMail } from "./ticketMail";
 import { loyaltyBreaker } from "./voucherify";
 import { advanceAllWaitlists } from "./waitlist";
 import { deliverOfferMail } from "./waitlistMail";
+import { deliverPartnerEvent, emitPartnerExpirations, MissingPartnerEvent } from "./partner/events";
 
 // Praca w tle (E06). Kolejka to kolekcja `jobs` (zasilana przez transactional outbox przy zakupie).
 // - receive: atomowe przejęcie zadania z "visibility timeout" (zadanie ukryte, nie usunięte),
@@ -19,6 +20,10 @@ import { deliverOfferMail } from "./waitlistMail";
 
 const VISIBILITY_TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 5;
+// Serwer partnera może leżeć dłużej niż kilka minut: zdarzenia ponawiamy dłużej (backoff do 5 min
+// z losowym rozrzutem, razem około godziny), zanim trafią do DLQ. Stan zawsze da się odczytać przez GET.
+const PARTNER_EVENT_ATTEMPTS = 24;
+const maxAttempts = (topic: JobDoc["topic"]) => (topic === "partner-event" ? PARTNER_EVENT_ATTEMPTS : MAX_ATTEMPTS);
 const BATCH = 8;
 
 /** Zadania, których nie ma sensu ponawiać: idą od razu do DLQ. */
@@ -35,8 +40,15 @@ function backoffMs(deliveryCount: number) {
 }
 
 // Zadania mailowe i punktowe mają osobne bezpieczniki: awaria Voucherify nie wstrzymuje maili.
+// Zdarzenia dla partnerów nie mają wspólnego bezpiecznika: każdy partner to inny serwer, więc
+// leżący odbiorca jednego partnera nie może wstrzymać zdarzeń dla pozostałych (ponowienia z backoffem).
+const alwaysOpen = { canRequest: () => true };
 const breakerFor = (topic: JobDoc["topic"]) =>
-  topic === "ticket-email" || topic === "waitlist-offer" ? mailBreaker : loyaltyBreaker;
+  topic === "partner-event"
+    ? alwaysOpen
+    : topic === "ticket-email" || topic === "waitlist-offer"
+      ? mailBreaker
+      : loyaltyBreaker;
 
 async function claimJob(topics: JobDoc["topic"][]): Promise<JobDoc | null> {
   const { jobs } = await collections();
@@ -157,16 +169,28 @@ async function handleWaitlistOffer(job: JobDoc) {
   await deliverOfferMail(job.payload.reservationId, job._id);
 }
 
+// ---- Zdarzenia dla partnerów (etap V, karta B) -------------------------------------
+
+async function handlePartnerEvent(job: JobDoc) {
+  try {
+    await deliverPartnerEvent(job);
+  } catch (err) {
+    if (err instanceof MissingPartnerEvent) throw new PermanentJobError(err.message);
+    throw err;
+  }
+}
+
 const handlers: Record<JobDoc["topic"], (job: JobDoc) => Promise<void>> = {
   "ticket-email": handleTicketEmail,
   "loyalty-earn": handleLoyaltyEarn,
   "loyalty-release": handleLoyaltyRelease,
   "waitlist-offer": handleWaitlistOffer,
+  "partner-event": handlePartnerEvent,
 };
 
 async function processJob(job: JobDoc): Promise<"done" | "retry" | "dead"> {
   const { jobs } = await collections();
-  if (job.deliveryCount > MAX_ATTEMPTS) {
+  if (job.deliveryCount > maxAttempts(job.topic)) {
     await deadLetter(job, job.lastError ?? "Przekroczono limit prób");
     return "dead";
   }
@@ -226,6 +250,12 @@ export async function runWorkerTick() {
     return 0;
   });
 
+  // Etap V: rezerwacje partnerów, które wygasły bez sprzedaży -> zdarzenie reservation.expired.
+  const partnerExpired = await emitPartnerExpirations().catch((err) => {
+    console.error("[worker] nie udało się zgłosić wygasłych rezerwacji partnerów", err instanceof Error ? err.message : err);
+    return 0;
+  });
+
   // Bierzemy tylko zadania dla zależności, które odpowiadają: zalana usługa nie blokuje drugiej.
   const topics = (Object.keys(handlers) as JobDoc["topic"][]).filter((t) => breakerFor(t).canRequest());
   const outcome = { done: 0, retry: 0, dead: 0 };
@@ -239,7 +269,7 @@ export async function runWorkerTick() {
   }
   const results = await Promise.all(claimed.map(processJob));
   for (const r of results) outcome[r]++;
-  return { swept, releasedPoints: released, waitlistOffers: offered, ...outcome };
+  return { swept, releasedPoints: released, waitlistOffers: offered, partnerExpired, ...outcome };
 }
 
 // Na serverless nie ma stale działającego workera, a Vercel Cron na darmowym planie budzi nas

@@ -1,6 +1,8 @@
 import { pools } from "./bulkhead";
 import { AppError, toAppError } from "./errors";
 import { clientKeyFrom, takeToken } from "./rateLimit";
+import { config } from "./config";
+import { authenticatePartner, takePartnerRequest, type Partner } from "./partner/auth";
 import type { ApiErrorBody } from "@/lib/types";
 
 // Load shedding (E05): globalny limit żądań w locie. Powyżej progu od razu 503,
@@ -57,4 +59,54 @@ export async function readJson(req: Request): Promise<unknown> {
   } catch {
     throw new AppError(400, "VALIDATION", "Treść żądania musi być poprawnym JSON-em.");
   }
+}
+
+// ---- Etap V: API partnerów -------------------------------------------------------
+
+/** Odmowa w konwencji partnerów: `{ error: { code, message } }`. */
+export function partnerErrorResponse(err: AppError, extraHeaders: Record<string, string> = {}): Response {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (err.opts.retryAfterSec) headers["Retry-After"] = String(err.opts.retryAfterSec);
+  if (err.status === 401) headers["WWW-Authenticate"] = 'Bearer realm="kino-pasaz-partner"';
+  return json({ error: { code: err.code, message: err.message } }, { status: err.status, headers });
+}
+
+type PartnerHandler<C> = (req: Request, ctx: C, partner: Partner) => Promise<Response>;
+
+/**
+ * Endpoint partnera: klucz z nagłówka, limit 60 żądań na minutę na klucz, te same pule
+ * i load shedding co publiczne API, błędy w kształcie `{ error: { code, message } }`.
+ */
+export function partnerRoute<C>(opts: { pool: "read" | "write" }, handler: PartnerHandler<C>): Handler<C> {
+  return async (req, ctx) => {
+    if (inFlight.n >= MAX_IN_FLIGHT) {
+      return partnerErrorResponse(
+        new AppError(503, "OVERLOADED", "Serwer jest przeciążony. Spróbuj za chwilę.", { retryable: true, retryAfterSec: 2 }),
+      );
+    }
+    inFlight.n++;
+    let rateHeaders: Record<string, string> = {};
+    try {
+      const partner = authenticatePartner(req);
+      try {
+        const rate = await takePartnerRequest(partner.id);
+        rateHeaders = {
+          "X-RateLimit-Limit": String(rate.limit),
+          "X-RateLimit-Remaining": String(rate.remaining),
+          "X-RateLimit-Reset": String(rate.resetSec),
+        };
+      } catch (err) {
+        const limit = String(config.partners.perMinute);
+        rateHeaders = { "X-RateLimit-Limit": limit, "X-RateLimit-Remaining": "0" };
+        throw err;
+      }
+      const res = await pools[opts.pool].run(() => handler(req, ctx, partner));
+      for (const [k, v] of Object.entries(rateHeaders)) res.headers.set(k, v);
+      return res;
+    } catch (err) {
+      return partnerErrorResponse(toAppError(err), rateHeaders);
+    } finally {
+      inFlight.n--;
+    }
+  };
 }

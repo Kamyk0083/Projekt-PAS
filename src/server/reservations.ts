@@ -6,6 +6,7 @@ import { config } from "./config";
 import { AppError, badRequest, notFound } from "./errors";
 import { getEventDoc, toEvent } from "./events";
 import { ticketEmailJob } from "./jobs";
+import { enqueuePartnerEvent } from "./partner/events";
 import { cachedBalance } from "./loyalty";
 import { isSeatInHall } from "@/lib/hall";
 import { maxPointsFor, pointsToGrosze } from "@/lib/loyalty";
@@ -47,10 +48,17 @@ export function parseIdempotencyKey(raw: string | null): string | undefined {
 
 type ReserveResult = { reservationId: string; expiresAt: string; amount: number; replayed: boolean };
 
-function replayOf(doc: ReservationDoc, input: ReservationInput): ReserveResult {
+/** Etap V: kto zakłada rezerwację. Brak = klient w naszym sklepie. */
+export type ReservationOwner = { partnerId: string; channel: "api" | "mcp" };
+
+function replayOf(doc: ReservationDoc, input: ReservationInput, owner?: ReservationOwner): ReserveResult {
   // Ten sam klucz, inna treść: to nie jest ponowienie, tylko błąd klienta.
   if (doc.eventId !== input.eventId || doc.seatId !== input.seatId) {
     throw new AppError(422, "IDEMPOTENCY_MISMATCH", "Ten klucz idempotencji użyto już dla innego fotela.");
+  }
+  // Partnerzy (jak w API Stripe'a): klucz wiąże całą treść żądania, nie tylko fotel.
+  if (owner && (doc.customerName !== input.customerName || doc.email !== input.email)) {
+    throw new AppError(422, "IDEMPOTENCY_MISMATCH", "Ten klucz idempotencji użyto już z inną treścią żądania.");
   }
   return { reservationId: doc._id, expiresAt: doc.expiresAt.toISOString(), amount: doc.amount, replayed: true };
 }
@@ -61,13 +69,21 @@ function replayOf(doc: ReservationDoc, input: ReservationInput): ReserveResult {
 //   Gdy ktoś go trzyma, upsert próbuje wstawić duplikat _id i baza odrzuca drugi zapis.
 // - Idempotencja (E02): klient wysyła Idempotency-Key; ponowienie zwraca tę samą rezerwację.
 // - Transakcja: blokada fotela i rekord rezerwacji powstają razem albo wcale.
-export async function reserve(input: ReservationInput, idempotencyKey?: string): Promise<ReserveResult> {
+export async function reserve(
+  input: ReservationInput,
+  rawIdempotencyKey?: string,
+  owner?: ReservationOwner,
+): Promise<ReserveResult> {
   const { client } = await getDb();
   const { reservations, seats } = await collections();
+  // Etap V: klucze idempotencji partnerów mają własną przestrzeń nazw, więc klucz partnera A
+  // nigdy nie odda rezerwacji partnera B ani klienta sklepu.
+  const idempotencyKey =
+    rawIdempotencyKey && owner ? `partner:${owner.partnerId}:${rawIdempotencyKey}` : rawIdempotencyKey;
 
   if (idempotencyKey) {
     const existing = await reservations.findOne({ idempotencyKey }, { maxTimeMS: config.dbOpTimeoutMs });
-    if (existing) return replayOf(existing, input);
+    if (existing) return replayOf(existing, input, owner);
   }
 
   const event = await getEventDoc(input.eventId);
@@ -123,6 +139,7 @@ export async function reserve(input: ReservationInput, idempotencyKey?: string):
           createdAt: now,
           checkouts: [],
           ...(idempotencyKey ? { idempotencyKey } : {}),
+          ...(owner ? { partnerId: owner.partnerId, partnerChannel: owner.channel } : {}),
         },
         { session },
       );
@@ -132,7 +149,7 @@ export async function reserve(input: ReservationInput, idempotencyKey?: string):
     // Równoległe ponowienie z tym samym kluczem mogło wygrać wyścig: oddajemy jego wynik.
     if (idempotencyKey) {
       const existing = await reservations.findOne({ idempotencyKey });
-      if (existing) return replayOf(existing, input);
+      if (existing) return replayOf(existing, input, owner);
     }
     const field = duplicateKeyField(err);
     if (field === "_id" || field === undefined) {
@@ -145,6 +162,8 @@ export async function reserve(input: ReservationInput, idempotencyKey?: string):
         customerName: input.customerName,
         status: "held",
         expiresAt: { $gt: new Date() },
+        // Ponowienie oddaje rezerwację tylko temu samemu właścicielowi (sklep albo ten sam partner).
+        partnerId: owner ? owner.partnerId : { $exists: false },
       });
       if (same) {
         return { reservationId: same._id, expiresAt: same.expiresAt.toISOString(), amount: same.amount, replayed: true };
@@ -257,6 +276,7 @@ async function legacyPurchase(reservationId: string): Promise<{ code: string; re
 
       await jobs.insertOne(ticketEmailJob(reservationId, now), { session });
       await markWaitlistDone(updated, now, session);
+      await enqueuePartnerEvent("ticket.purchased", updated, now, session, code);
       result = { code, replayed: false };
     });
     return result!;
@@ -287,7 +307,8 @@ export async function getReservation(rawId: string): Promise<ReservationView> {
       : "expired";
 
   let emailStatus: EmailStatus = "none";
-  if (status === "paid") {
+  // Etap V: sprzedaż przez partnera nie wysyła maila (bilet przekazuje klientowi partner).
+  if (status === "paid" && doc.soldBy !== "partner") {
     const job = await jobs.findOne({ _id: `ticket-email:${reservationId}` }, { projection: { status: 1 } });
     emailStatus = job?.status === "done" ? "sent" : job?.status === "dead" ? "failed" : "pending";
     // Etap IV: Resend może zgłosić webhookiem, że wysłany mail się odbił.

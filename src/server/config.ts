@@ -90,6 +90,19 @@ export const config = {
   get resendWebhookSecret() {
     return process.env.RESEND_WEBHOOK_SECRET || "";
   },
+  // Etap V: partnerzy. Klucze w env: PARTNER_KEYS="partner-a=kp_test_...,partner-b=kp_test_...".
+  get partners() {
+    return {
+      keys: process.env.PARTNER_KEYS || "",
+      // Kontrakt: 60 żądań na minutę na klucz (API i MCP razem).
+      perMinute: num("PARTNER_RATE_LIMIT_PER_MINUTE", 60),
+      webhookTimeoutMs: num("PARTNER_WEBHOOK_TIMEOUT_MS", 5000),
+      maxWebhooks: num("PARTNER_MAX_WEBHOOKS", 5),
+      // Adresy w sieci prywatnej (localhost, 10.x, 192.168.x...) są zablokowane (SSRF).
+      // Lokalnie do testów z własnym odbiorcą można je dopuścić.
+      allowPrivateWebhooks: bool("PARTNER_WEBHOOK_ALLOW_PRIVATE", false),
+    };
+  },
   get workerEnabled() {
     return bool("WORKER_ENABLED", true);
   },
