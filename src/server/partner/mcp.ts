@@ -1,11 +1,12 @@
 import { createMcpHandler } from "mcp-handler";
 import { z } from "../zod";
+import { config } from "../config";
 import { toAppError } from "../errors";
 import { eventDetails, freeSeats, getEventDoc, listEvents, takenCounts } from "../events";
 import { parseReservationInput, reserve } from "../reservations";
 import { advanceWaitlist, logAdvanceError } from "../waitlist";
 import { kickWorker } from "../worker";
-import { dayKey, formatPrice } from "@/lib/format";
+import { dayKey, formatPrice, holdLabel } from "@/lib/format";
 import { seatLabel, totalSeats } from "@/lib/hall";
 import { ownedReservation, paymentUrlFor, statusOf } from "./reservations";
 
@@ -154,7 +155,7 @@ export function buildPartnerMcpHandler(partnerId: string) {
         {
           title: "Zarezerwuj miejsce",
           description:
-            "Rezerwuje fotel dla użytkownika na 15 minut. Asystent NIE płaci: zwraca paymentUrl, który trzeba " +
+            `Rezerwuje fotel dla użytkownika na ${holdLabel(config.reservationTtlMs)}. Asystent NIE płaci: zwraca paymentUrl, który trzeba ` +
             "przekazać użytkownikowi, żeby zapłacił w przeglądarce przed expiresAt. Bez zapłaty rezerwacja przepada.",
           inputSchema: z.object({
             eventId: z.string().trim().min(1).max(100).describe("eventId z search_events."),

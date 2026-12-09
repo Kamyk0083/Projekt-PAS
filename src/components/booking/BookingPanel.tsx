@@ -19,6 +19,7 @@ type Props = {
   selected: string | null;
   freeCount: number;
   ttlMinutes: number;
+  ttlLabel: string;
   notice: Notice | null;
   // Etap IV: karta listy oczekujących (wyprzedany seans albo własny wpis w kolejce).
   waitlist?: React.ReactNode;
@@ -35,7 +36,7 @@ function validate(name: string, email: string) {
   };
 }
 
-export function BookingPanel({ event, selected, freeCount, ttlMinutes, notice, waitlist, onClose, onConflict }: Props) {
+export function BookingPanel({ event, selected, freeCount, ttlMinutes, ttlLabel, notice, waitlist, onClose, onConflict }: Props) {
   const isDesktop = useMediaQuery("(min-width: 960px)", true);
   const reduce = useReducedMotion();
 
@@ -47,7 +48,7 @@ export function BookingPanel({ event, selected, freeCount, ttlMinutes, notice, w
           <div className={styles.empty}>
             <h2>Wybierz fotel</h2>
             <p>
-              Kliknij wolne miejsce na planie. Zatrzymamy je dla Ciebie przez {ttlMinutes} minut, a bilet za{" "}
+              Kliknij wolne miejsce na planie. Zatrzymamy je dla Ciebie przez {ttlLabel}, a bilet za{" "}
               {formatPrice(event.price)} opłacisz kartą na następnym ekranie.
             </p>
           </div>

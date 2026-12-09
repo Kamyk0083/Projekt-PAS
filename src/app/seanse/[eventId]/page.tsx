@@ -9,7 +9,7 @@ import { AppError } from "@/server/errors";
 import { config } from "@/server/config";
 import { Poster } from "@/components/Poster";
 import { HallBooking } from "@/components/booking/HallBooking";
-import { formatDuration, formatPrice, formatTime, relativeDayLabel } from "@/lib/format";
+import { formatDuration, formatPrice, formatTime, holdLabel, relativeDayLabel } from "@/lib/format";
 import { FlowSteps } from "@/components/FlowSteps";
 import styles from "./page.module.css";
 
@@ -78,6 +78,7 @@ export default async function ScreeningPage({ params, searchParams }: Props) {
         initialSoldOut={soldOut}
         initialWaitlistId={kolejka && /^[0-9a-f-]{36}$/i.test(kolejka) ? kolejka : null}
         ttlMinutes={Math.max(1, Math.round(config.reservationTtlMs / 60_000))}
+        ttlLabel={holdLabel(config.reservationTtlMs)}
       />
     </div>
   );

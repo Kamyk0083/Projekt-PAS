@@ -17,12 +17,13 @@ type Props = {
   initialSoldOut: boolean;
   initialWaitlistId: string | null; // ?kolejka=<waitlistId>: link do własnego miejsca w kolejce
   ttlMinutes: number;
+  ttlLabel: string;
 };
 
 const WAITLIST_ID = /^[0-9a-f-]{36}$/i;
 const storageKey = (eventId: string) => `kino:waitlist:${eventId}`;
 
-export function HallBooking({ event, initialTaken, initialSeat, initialSoldOut, initialWaitlistId, ttlMinutes }: Props) {
+export function HallBooking({ event, initialTaken, initialSeat, initialSoldOut, initialWaitlistId, ttlMinutes, ttlLabel }: Props) {
   const [taken, setTaken] = useState(() => new Set(initialTaken));
   const [selected, setSelected] = useState<string | null>(() =>
     initialSeat && isSeatInHall(initialSeat, event.layout) && !initialTaken.includes(initialSeat) ? initialSeat : null,
@@ -123,6 +124,7 @@ export function HallBooking({ event, initialTaken, initialSeat, initialSoldOut, 
         selected={selected}
         freeCount={freeCount}
         ttlMinutes={ttlMinutes}
+        ttlLabel={ttlLabel}
         notice={notice}
         waitlist={
           soldOut || waitlistId ? (

@@ -46,6 +46,24 @@ export function formatDuration(min: number): string {
   return h ? `${h} h ${m} min` : `${m} min`;
 }
 
+/** Polska odmiana po liczebniku: 1 minutę, 2–4 minuty (bez 12–14), 5 minut. */
+function plForm(n: number, one: string, few: string, many: string): string {
+  if (n === 1) return one;
+  const last = n % 10;
+  const lastTwo = n % 100;
+  return last >= 2 && last <= 4 && !(lastTwo >= 12 && lastTwo <= 14) ? few : many;
+}
+
+/** Czas trzymania fotela słownie: "15 minut", "2 minuty", "30 sekund" (tryb testowy). */
+export function holdLabel(ms: number): string {
+  if (ms < 60_000) {
+    const s = Math.max(1, Math.round(ms / 1000));
+    return `${s} ${plForm(s, "sekundę", "sekundy", "sekund")}`;
+  }
+  const m = Math.round(ms / 60_000);
+  return `${m} ${plForm(m, "minutę", "minuty", "minut")}`;
+}
+
 export function pluralSeats(n: number): string {
   if (n === 1) return "wolny fotel";
   const last = n % 10;

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { connection } from "next/server";
 import { config } from "@/server/config";
+import { holdLabel } from "@/lib/format";
 import styles from "./docs.module.css";
 
 export const metadata: Metadata = {
@@ -60,6 +61,8 @@ export default async function DocsPage() {
   await connection();
   const base = config.appUrl;
   const api = `${base}/api/partner/v1`;
+  // Czas trzymania fotela z konfiguracji: 15 minut, w trybie testowym 2 minuty.
+  const hold = holdLabel(config.reservationTtlMs);
 
   return (
     <div className={`page ${styles.page}`}>
@@ -162,7 +165,7 @@ export default async function DocsPage() {
             [
               "POST /reservations",
               "{ eventId, seatId, customerName, email }, opcjonalny nagłówek Idempotency-Key",
-              "201 { reservationId, expiresAt, amount }; fotel czeka 15 minut",
+              `201 { reservationId, expiresAt, amount }; fotel czeka ${hold}`,
             ],
             [
               "POST /reservations/:id/confirm",
@@ -212,7 +215,7 @@ export default async function DocsPage() {
 curl -H "Authorization: Bearer $KLUCZ" ${api}/events
 curl -H "Authorization: Bearer $KLUCZ" ${api}/events/orbita-siedem
 
-# 2. Rezerwacja dla klienta (fotel czeka 15 minut)
+# 2. Rezerwacja dla klienta (fotel czeka ${hold})
 curl -X POST ${api}/reservations \\
   -H "Authorization: Bearer $KLUCZ" -H "Content-Type: application/json" \\
   -H "Idempotency-Key: zamowienie-1042" \\
@@ -229,7 +232,7 @@ curl -H "Authorization: Bearer $KLUCZ" ${api}/reservations/7c1e…
 `}</Code>
         <p>
           Bilet z kodem przekazujesz klientowi sam: przy sprzedaży przez partnera nie wysyłamy maila. Gdy nie zdążysz
-          potwierdzić w 15 minut, rezerwacja przepada (<code>410</code>), a Ty dostajesz zdarzenie{" "}
+          potwierdzić w {hold} (do <code>expiresAt</code>), rezerwacja przepada (<code>410</code>), a Ty dostajesz zdarzenie{" "}
           <code>reservation.expired</code>.
         </p>
       </section>
