@@ -6,6 +6,7 @@ import { eventDetails, freeSeats, getEventDoc, listEvents, takenCounts } from ".
 import { parseReservationInput, reserve } from "../reservations";
 import { advanceWaitlist, logAdvanceError } from "../waitlist";
 import { kickWorker } from "../worker";
+import { ensureTimer } from "../timer";
 import { dayKey, formatPrice, holdLabel } from "@/lib/format";
 import { seatLabel, totalSeats } from "@/lib/hall";
 import { ownedReservation, paymentUrlFor, statusOf } from "./reservations";
@@ -171,6 +172,7 @@ export function buildPartnerMcpHandler(partnerId: string) {
             const advanced = await advanceWaitlist(input.eventId).catch((err) => (logAdvanceError(err), null));
             if (advanced?.offered) kickWorker();
             const { reservationId, expiresAt, amount } = await reserve(input, undefined, { partnerId, channel: "mcp" });
+            ensureTimer();
             const paymentUrl = paymentUrlFor(reservationId);
             return ok(
               `Zarezerwowano ${seatLabel(input.seatId)}. Miejsce czeka na zapłatę do ${timeFmt.format(new Date(expiresAt))}. ` +

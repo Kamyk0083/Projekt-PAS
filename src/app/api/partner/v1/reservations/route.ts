@@ -3,6 +3,7 @@ import { parseReservationInput, reserve } from "@/server/reservations";
 import { parsePartnerIdempotencyKey, withIdempotency } from "@/server/partner/idempotency";
 import { advanceWaitlist, logAdvanceError } from "@/server/waitlist";
 import { kickWorker } from "@/server/worker";
+import { ensureTimer } from "@/server/timer";
 
 // Etap V, karta A. POST /api/partner/v1/reservations { eventId, seatId, customerName, email }
 // -> 201 { reservationId, expiresAt, amount }. Ta sama rezerwacja z etapu I, z właścicielem.
@@ -16,6 +17,7 @@ export const POST = partnerRoute({ pool: "write" }, async (req, _ctx, partner) =
     const advanced = await advanceWaitlist(input.eventId).catch((err) => (logAdvanceError(err), null));
     if (advanced?.offered) kickWorker();
     const { reservationId, expiresAt, amount } = await reserve(input, undefined, { partnerId: partner.id, channel: "api" });
+    ensureTimer();
     return { status: 201, body: { reservationId, expiresAt, amount } };
   };
 

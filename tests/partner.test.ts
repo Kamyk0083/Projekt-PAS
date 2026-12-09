@@ -43,6 +43,7 @@ import { POST as webhookCreate } from "@/app/api/partner/v1/webhooks/route";
 import { DELETE as webhookDelete } from "@/app/api/partner/v1/webhooks/[id]/route";
 import { POST as mcpRoute } from "@/app/api/mcp/route";
 import { runWorkerTick, stopWorker } from "@/server/worker";
+import { nextDeadline } from "@/server/timer";
 
 const EVENT = "orbita-siedem";
 const STRIPE_SECRET = "whsec_test_kino_pasaz";
@@ -245,6 +246,15 @@ describe("A. API dla partnerów", () => {
     const taken = await reserveAs(KEY_B, "C3");
     expect(taken.status).toBe(409);
     expect(taken.json.error.code).toBe("SEAT_TAKEN");
+  });
+
+  it("timer planuje webhook reservation.expired na termin rezerwacji partnera", async () => {
+    const { json } = await reserveAs(KEY_A, "C4");
+    expect(await nextDeadline()).toEqual(new Date(json.expiresAt));
+
+    await expireReservation(json.reservationId);
+    expect(await nextDeadline()).not.toBeNull();
+    expect((await nextDeadline())!.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
   it("Idempotency-Key jak w Stripe: ta sama odpowiedź, inne parametry 400, klucze partnerów się nie mieszają", async () => {

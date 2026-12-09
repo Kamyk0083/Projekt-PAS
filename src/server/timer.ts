@@ -43,6 +43,28 @@ export async function nextDeadline(now = new Date()): Promise<Date | null> {
     { sort: { visibleAt: 1 }, projection: { visibleAt: 1 }, maxTimeMS: config.dbOpTimeoutMs },
   );
   if (mail) candidates.push(mail.visibleAt);
+
+  const expiredPartnerReservation = await reservations.findOne(
+    {
+      partnerId: { $type: "string" },
+      partnerExpiredAt: { $exists: false },
+      $or: [{ status: "expired" }, { status: "held", expiresAt: { $lte: now } }],
+    },
+    { projection: { _id: 1 }, maxTimeMS: config.dbOpTimeoutMs },
+  );
+  if (expiredPartnerReservation) candidates.push(now);
+
+  const nextPartnerExpiration = await reservations.findOne(
+    {
+      partnerId: { $type: "string" },
+      partnerExpiredAt: { $exists: false },
+      status: "held",
+      expiresAt: { $gt: now },
+    },
+    { sort: { expiresAt: 1 }, projection: { expiresAt: 1 }, maxTimeMS: config.dbOpTimeoutMs },
+  );
+  if (nextPartnerExpiration) candidates.push(nextPartnerExpiration.expiresAt);
+
   if (!candidates.length) return null;
   return new Date(Math.min(...candidates.map((d) => d.getTime())));
 }
