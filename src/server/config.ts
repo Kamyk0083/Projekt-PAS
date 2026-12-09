@@ -106,6 +106,11 @@ export const config = {
   get workerEnabled() {
     return bool("WORKER_ENABLED", true);
   },
+  // Zegar kolejki (src/server/timer.ts) jest potrzebny tylko na serverless. Lokalnie i na
+  // zwykłym serwerze kolejkę co 3 s przesuwa worker w procesie (instrumentation.ts).
+  get timerEnabled() {
+    return bool("TIMER_ENABLED", Boolean(process.env.VERCEL));
+  },
   get cronSecret() {
     return process.env.CRON_SECRET || "";
   },

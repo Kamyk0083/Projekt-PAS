@@ -2,6 +2,7 @@ import { route, json, readJson } from "@/server/http";
 import { parseIdempotencyKey, parseReservationInput, reserve } from "@/server/reservations";
 import { advanceWaitlist, logAdvanceError } from "@/server/waitlist";
 import { kickWorker } from "@/server/worker";
+import { ensureTimer } from "@/server/timer";
 
 // B. POST /api/reservations { eventId, seatId, customerName, email } -> { reservationId, expiresAt, amount }
 // Opcjonalny nagłówek Idempotency-Key: ponowienie zwraca tę samą rezerwację (200 zamiast 201).
@@ -12,6 +13,7 @@ export const POST = route({ pool: "write", rateLimitScope: "reserve" }, async (r
   // stan przed rezerwacją, więc przypadkowy klient nie "przeskoczy" kogoś, kto czeka.
   const advanced = await advanceWaitlist(input.eventId).catch((err) => (logAdvanceError(err), null));
   if (advanced?.offered) kickWorker();
+  ensureTimer();
   const { reservationId, expiresAt, amount, replayed } = await reserve(input, key);
   return json(
     { reservationId, expiresAt, amount },

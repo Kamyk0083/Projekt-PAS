@@ -265,6 +265,9 @@ export type PartnerIdempotencyDoc = {
   expireAt: Date; // jak u Stripe'a: klucz żyje co najmniej 24 godziny
 };
 
+/** Dzierżawa zegara kolejki (etap IV): naraz czeka tylko jeden przebieg. */
+export type TimerDoc = { _id: string; leaseUntil: Date; holder?: string };
+
 export type Collections = {
   events: Collection<EventDoc>;
   seats: Collection<SeatDoc>;
@@ -283,6 +286,7 @@ export type Collections = {
   partnerEvents: Collection<PartnerEventDoc>;
   partnerRate: Collection<PartnerRateDoc>;
   partnerIdempotency: Collection<PartnerIdempotencyDoc>;
+  timers: Collection<TimerDoc>;
 };
 
 type DbState = { client: MongoClient; db: Db; cols: Collections; memory: boolean };
@@ -338,6 +342,7 @@ async function init(): Promise<DbState> {
     partnerEvents: db.collection<PartnerEventDoc>("partnerEvents"),
     partnerRate: db.collection<PartnerRateDoc>("partnerRate"),
     partnerIdempotency: db.collection<PartnerIdempotencyDoc>("partnerIdempotency"),
+    timers: db.collection<TimerDoc>("timers"),
   };
   await ensureIndexes(cols);
   await seedEvents(cols.events);

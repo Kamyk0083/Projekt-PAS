@@ -71,6 +71,7 @@ import { POST as stripeWebhookRoute } from "@/app/api/webhooks/stripe/route";
 import { POST as resendWebhookRoute } from "@/app/api/webhooks/resend/route";
 import { runWorkerTick, stopWorker } from "@/server/worker";
 import { advanceWaitlistUnshared } from "@/server/waitlist";
+import { nextDeadline, runTimerLoop } from "@/server/timer";
 import { totalSeats } from "@/lib/hall";
 
 const EVENT = "waitlist-test";
@@ -253,6 +254,7 @@ beforeEach(async () => {
     c.waitlist.deleteMany({}),
     c.counters.deleteMany({}),
     c.resendEvents.deleteMany({}),
+    c.timers.deleteMany({}),
   ]);
 });
 
@@ -472,6 +474,76 @@ describe("B. Zwolnione miejsce dla pierwszej osoby z kolejki", () => {
 });
 
 // ---- Karta C ------------------------------------------------------------------------
+
+describe("Zegar kolejki: bez ruchu w systemie (IV.B1, IV.B4)", () => {
+  /** Fotele wygasają za chwilę (zamiast czekać 2 minuty), bez wysyłania żądań do API. */
+  async function expireSoon(ms: number) {
+    const c = await collections();
+    const at = new Date(Date.now() + ms);
+    await c.seats.updateMany({ eventId: EVENT }, { $set: { expiresAt: at } });
+    await c.reservations.updateMany({ eventId: EVENT, status: "held" }, { $set: { expiresAt: at } });
+    return at;
+  }
+
+  it("rezerwacje wygasają i nikt nic nie wysyła: zegar sam daje oferty i wysyła maile", async () => {
+    await fillHall();
+    const a = (await join(email("zegar-a"))).body.waitlistId;
+    const b = (await join(email("zegar-b"))).body.waitlistId;
+    const expiresAt = await expireSoon(1_500);
+    expect((await nextDeadline())?.getTime()).toBe(expiresAt.getTime());
+
+    // Odtąd żadnych wywołań API: tylko zegar.
+    expect(await runTimerLoop(4_000)).toBe("continue"); // zostały terminy ofert (2 min)
+    const c = await collections();
+    for (const id of [a, b]) {
+      const entry = await c.waitlist.findOne({ _id: id });
+      expect(entry?.status).toBe("offered");
+      expect(entry?.notifiedAt).toBeInstanceOf(Date);
+      expect(entry!.notifiedAt!.getTime() - expiresAt.getTime()).toBeLessThan(30_000);
+    }
+    expect(await c.mails.countDocuments({})).toBeGreaterThanOrEqual(2);
+  });
+
+  it("oferta wygasa bez zapłaty: zegar oznacza missed i daje miejsce następnej osobie", async () => {
+    await fillHall();
+    const a = (await join(email("of-a"))).body.waitlistId;
+    const b = (await join(email("of-b"))).body.waitlistId;
+    const c3 = (await join(email("of-c"))).body.waitlistId;
+    await leave(b); // druga osoba wypisała się wcześniej
+    const c = await collections();
+    // Tylko A1 wygasa: oferta trafia do pierwszej osoby.
+    await c.seats.updateOne({ _id: `${EVENT}|A1` }, { $set: { expiresAt: new Date(Date.now() + 500) } });
+    const seat = await c.seats.findOne({ _id: `${EVENT}|A1` });
+    await c.reservations.updateOne({ _id: seat!.reservationId }, { $set: { expiresAt: new Date(Date.now() + 500) } });
+    await runTimerLoop(2_000);
+    const offer = await c.waitlist.findOne({ _id: a });
+    expect(offer?.status).toBe("offered");
+
+    // Oferta pierwszej osoby wygasa za chwilę.
+    const soon = new Date(Date.now() + 500);
+    await c.reservations.updateOne({ _id: offer!.reservationId }, { $set: { expiresAt: soon } });
+    await c.seats.updateOne({ reservationId: offer!.reservationId }, { $set: { expiresAt: soon } });
+    await runTimerLoop(3_000);
+    expect((await c.waitlist.findOne({ _id: a }))?.status).toBe("missed");
+    expect((await c.waitlist.findOne({ _id: b }))?.status).toBe("left");
+    const third = await c.waitlist.findOne({ _id: c3 });
+    expect(third?.status).toBe("offered");
+    expect(third?.notifiedAt).toBeInstanceOf(Date);
+  });
+
+  it("pusta kolejka: zegar od razu się zatrzymuje; drugi zegar naraz nie startuje", async () => {
+    expect(await nextDeadline()).toBeNull();
+    expect(await runTimerLoop(5_000)).toBe("idle");
+
+    await fillHall();
+    await join(email("lock"));
+    await expireSoon(60_000);
+    const first = runTimerLoop(1_500);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await runTimerLoop(1_000)).toBe("busy");
+    expect(await first).toBe("continue");
+  });
+});
 
 describe("C. Powiadomienie mailem i webhook Resenda", () => {
   it("mail: nazwa wydarzenia, miejsce, link do zapłaty i godzina, do której miejsce czeka", async () => {

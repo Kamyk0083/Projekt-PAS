@@ -1,6 +1,7 @@
 import { route, json } from "@/server/http";
 import { leaveWaitlist, waitlistView } from "@/server/waitlist";
 import { kickWorker } from "@/server/worker";
+import { ensureTimer } from "@/server/timer";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -12,6 +13,7 @@ export const GET = route<Ctx>({ pool: "read" }, async (_req, { params }) => {
   // Na serverless to odpytywanie napędza też kolejkę zadań (mail z ofertą, ponowienia),
   // najwyżej raz na kilka sekund w danej instancji.
   kickWorker(5_000);
+  ensureTimer();
   return json(view);
 });
 
