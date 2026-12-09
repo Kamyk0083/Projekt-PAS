@@ -246,6 +246,59 @@ export async function releaseAttempt(reservationId: string, email: string, attem
   await enqueue(loyaltyReleaseJob(reservationId, attempt.n, email, attempt.points, new Date()));
 }
 
+/**
+ * Rezerwacja wygasła, a jej sesja płatności z punktami wciąż jest otwarta (Stripe trzyma sesję
+ * co najmniej 30 min). Wygaszamy sesję u Stripe'a i dopiero gdy to się uda, oddajemy punkty:
+ * saldo wraca zaraz po expiresAt rezerwacji, a nie po wygaśnięciu sesji (kryterium III.B3).
+ * Gdy wygaszenie się nie uda (klient właśnie zapłacił, Stripe nie odpowiada), niczego nie
+ * oddajemy: punkty rozliczy webhook albo późniejsze sprzątanie. Nigdy nie zwracamy punktów
+ * za sesję, którą można jeszcze opłacić. Zwraca ID zadań zwrotu punktów do wykonania.
+ */
+export async function closeExpiredCheckouts(opts: { email?: string; now?: Date; limit?: number } = {}): Promise<string[]> {
+  const now = opts.now ?? new Date();
+  const { reservations } = await collections();
+  const docs = await reservations
+    .find(
+      {
+        ...(opts.email ? { email: opts.email } : {}),
+        status: { $in: ["held", "expired"] },
+        expiresAt: { $lte: now },
+        checkouts: {
+          $elemMatch: {
+            points: { $gt: 0 },
+            pointsState: { $in: ["reserved", "pending"] },
+            sessionId: { $exists: true },
+            expiresAt: { $gt: now },
+          },
+        },
+      },
+      { limit: opts.limit ?? 20, maxTimeMS: config.dbOpTimeoutMs },
+    )
+    .toArray();
+
+  const jobIds: string[] = [];
+  for (const doc of docs) {
+    for (const attempt of doc.checkouts ?? []) {
+      if (attempt.points <= 0 || !attempt.sessionId || attempt.expiresAt <= now) continue;
+      if (attempt.pointsState !== "reserved" && attempt.pointsState !== "pending") continue;
+      try {
+        await callStripe("checkout.sessions.expire", (stripe) => stripe.checkout.sessions.expire(attempt.sessionId!));
+      } catch (err) {
+        console.warn(`[stripe] nie udało się wygasić sesji ${attempt.sessionId}`, err instanceof Error ? err.message : err);
+        continue;
+      }
+      await reservations.updateOne(
+        { _id: doc._id },
+        { $set: { "checkouts.$[a].expiresAt": new Date(0) } },
+        { arrayFilters: [{ "a.n": attempt.n }] },
+      );
+      await releaseAttempt(doc._id, doc.email, attempt);
+      jobIds.push(loyaltyReleaseJob(doc._id, attempt.n, doc.email, attempt.points, now)._id);
+    }
+  }
+  return jobIds;
+}
+
 /** Wstawienie zadania poza transakcją: ten sam klucz oznacza, że już jest w kolejce. */
 async function enqueue(job: JobDoc): Promise<void> {
   const { jobs } = await collections();

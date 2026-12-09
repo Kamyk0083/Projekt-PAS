@@ -3,7 +3,7 @@ import { collections, isDuplicateKey, type JobDoc } from "./db";
 import { CircuitOpenError } from "./circuitBreaker";
 import { mailBreaker, MailRejectedError, sendMail } from "./mailer";
 import { earnMarker, grantPoints, markerApplied, releaseMarker, spendMarker, spendPoints } from "./loyalty";
-import { releaseAbandonedPoints, setAttemptPointsState } from "./payments";
+import { closeExpiredCheckouts, releaseAbandonedPoints, setAttemptPointsState } from "./payments";
 import { isPaid, sweepExpired } from "./reservations";
 import { buildTicketMail } from "./ticketMail";
 import { loyaltyBreaker } from "./voucherify";
@@ -235,8 +235,33 @@ async function processJob(job: JobDoc): Promise<"done" | "retry" | "dead"> {
   }
 }
 
+/**
+ * Wykonanie wskazanych zadań od razu, w bieżącym żądaniu (np. zwrot punktów przed odczytem
+ * salda). Przejęcie działa jak w zwykłym workerze, więc zadanie nie wykona się dwa razy naraz.
+ */
+export async function runJobsNow(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const { jobs } = await collections();
+  for (const id of ids) {
+    const now = new Date();
+    const job = await jobs.findOneAndUpdate(
+      { _id: id, status: { $in: ["pending", "processing"] }, visibleAt: { $lte: now } },
+      {
+        $set: { status: "processing", visibleAt: new Date(now.getTime() + VISIBILITY_TIMEOUT_MS), updatedAt: now },
+        $inc: { deliveryCount: 1 },
+      },
+      { returnDocument: "after" },
+    );
+    if (job && breakerFor(job.topic).canRequest()) await processJob(job);
+  }
+}
+
 export async function runWorkerTick() {
   const swept = await sweepExpired();
+  // Wygasła rezerwacja z otwartą sesją płatności z punktami: wygaszamy sesję i oddajemy punkty.
+  await closeExpiredCheckouts().catch((err) => {
+    console.error("[worker] nie udało się zamknąć sesji wygasłych rezerwacji", err instanceof Error ? err.message : err);
+  });
   // Punkty zdjęte na płatność, która nigdy nie doszła, muszą wrócić na kartę klienta.
   const released = await releaseAbandonedPoints().catch((err) => {
     console.error("[worker] nie udało się zlecić zwrotu punktów", err instanceof Error ? err.message : err);

@@ -7,6 +7,7 @@ import Stripe from "stripe";
 const stripeCalls = vi.hoisted(() => ({
   sessions: [] as { params: Record<string, unknown>; key?: string }[],
   expired: [] as string[],
+  expireFails: false,
   refunds: [] as { params: Record<string, unknown>; key?: string }[],
 }));
 
@@ -33,6 +34,8 @@ vi.mock("@/server/stripe", async (importOriginal) => {
           return byKey.get(key)!;
         },
         expire: async (id: string) => {
+          // Np. klient właśnie zapłacił: Stripe nie wygasi ukończonej sesji.
+          if (stripeCalls.expireFails) throw new Error("This Checkout Session is already complete.");
           stripeCalls.expired.push(id);
           return { id, status: "expired" };
         },
@@ -208,6 +211,7 @@ beforeEach(async () => {
   process.env.RESERVATION_TTL_SECONDS = "120";
   stripeCalls.sessions.length = 0;
   stripeCalls.expired.length = 0;
+  stripeCalls.expireFails = false;
   stripeCalls.refunds.length = 0;
   voucherify.members.clear();
   voucherify.calls.length = 0;
@@ -474,6 +478,45 @@ describe("D. Punkty nie mogą przepaść ani zostać wydane dwa razy", () => {
     await runWorkerTick();
     expect(balanceOf(email)).toBe(1000);
     expect((await view(body.reservationId)).pointsUsed).toBe(0);
+  });
+
+  it("III.B3: rezerwacja wygasła przy otwartej sesji z punktami: GET /api/loyalty od razu pokazuje pełne saldo", async () => {
+    const email = freshEmail();
+    await loyaltyOf(email);
+    const { body } = await reserve("D7", email);
+    const { url } = await (await checkout(body.reservationId, 1000)).json();
+    expect((await (await loyaltyOf(email)).json()).points).toBe(0);
+
+    // Rezerwacja wygasa (sesja Stripe'a żyje dłużej): bez workera, sam odczyt salda.
+    const c = await collections();
+    await c.reservations.updateOne({ _id: body.reservationId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+    expect((await (await loyaltyOf(email)).json()).points).toBe(1000);
+    expect(stripeCalls.expired).toContain(sessionIdFromUrl(url));
+    expect((await c.reservations.findOne({ _id: body.reservationId }))?.checkouts?.[0].pointsState).toBe("released");
+
+    // Kolejne odczyty i przebieg workera nie oddają punktów drugi raz.
+    await runWorkerTick();
+    expect((await (await loyaltyOf(email)).json()).points).toBe(1000);
+    expect(balanceOf(email)).toBe(1000);
+  });
+
+  it("III.B3: sesji nie da się wygasić (klient właśnie płaci): punkty zostają, nic nie wraca podwójnie", async () => {
+    const email = freshEmail();
+    await loyaltyOf(email);
+    const { body } = await reserve("D8", email);
+    const { url } = await (await checkout(body.reservationId, 500)).json();
+    const c = await collections();
+    await c.reservations.updateOne({ _id: body.reservationId }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+
+    stripeCalls.expireFails = true;
+    expect((await (await loyaltyOf(email)).json()).points).toBe(500);
+    expect((await c.reservations.findOne({ _id: body.reservationId }))?.checkouts?.[0].pointsState).toBe("reserved");
+
+    // Płatność jednak przyszła: punkty zostają wydane na ten bilet, saldo się nie zmienia.
+    await sendWebhook(completedEvent(body.reservationId, sessionIdFromUrl(url), PRICE - 500));
+    await runWorkerTick();
+    expect(balanceOf(email)).toBeGreaterThanOrEqual(500);
+    expect((await c.reservations.findOne({ _id: body.reservationId }))?.checkouts?.[0].pointsState).not.toBe("released");
   });
 
   it("porzucona płatność: po wygaśnięciu sesji sprzątanie samo oddaje punkty", async () => {
